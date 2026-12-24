@@ -341,6 +341,7 @@ pub use registry::register;
 
 /// macOS takes the links from the app's bundle, and hands them over in a way of its own.
 #[cfg(target_os = "macos")]
+#[allow(clippy::unnecessary_wraps, reason = "it may fail elsewhere")]
 pub fn register() -> std::io::Result<()> {
     Ok(())
 }

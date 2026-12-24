@@ -453,6 +453,7 @@ mod linux {
 pub struct Pads;
 
 #[cfg(target_os = "macos")]
+#[expect(clippy::unused_self, reason = "elsewhere there are controllers to ask")]
 impl Pads {
     pub fn open() -> Option<Self> {
         None
