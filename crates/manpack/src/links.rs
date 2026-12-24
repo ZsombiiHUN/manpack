@@ -40,6 +40,7 @@ mod pipe {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
     use tokio::time::timeout;
+    use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
 
     fn name(user: &str) -> String {
         format!(r"\\.\pipe\manpack-{user}")
@@ -57,7 +58,15 @@ mod pipe {
         };
         let send = async {
             // Does not let the other side act in our name
-            let mut pipe = ClientOptions::new().open(name(user))?;
+            let mut pipe = loop {
+                match ClientOptions::new().open(name(user)) {
+                    // It is there, but still with somebody else
+                    Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY.cast_signed()) => {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    result => break result?,
+                }
+            };
             allow_to_come_forward(&pipe);
             pipe.write_u16(u16::try_from(text.len()).map_err(io::Error::other)?).await?;
             pipe.write_all(text.as_bytes()).await?;
