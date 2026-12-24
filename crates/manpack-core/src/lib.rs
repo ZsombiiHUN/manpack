@@ -18,9 +18,10 @@ pub use net::parse_address;
 pub use shared::*;
 
 use engine::Engine;
-use manpack_proto::{ChannelId, ClientId, ClientMessage, Identity};
+use manpack_proto::{ChannelId, ClientId, ClientMessage, Identity, Invite};
 use plugin::{PluginInfo, Plugins, Task};
-use settings::Profile;
+use settings::{Bookmark, Profile};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, mpsc};
@@ -37,6 +38,12 @@ pub struct Manpack {
     session: Mutex<Option<tokio::task::JoinHandle<()>>>,
     quit: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
+}
+
+/// Whether the address leads to a server on this PC, whoever uses it
+pub fn is_this_pc(address: &str) -> bool {
+    parse_address(address)
+        .is_some_and(|(host, _)| host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()))
 }
 
 impl Manpack {
@@ -127,6 +134,25 @@ impl Manpack {
         self.shared.change_settings(|s| {
             s.known_servers.insert(address.to_owned(), fingerprint.to_owned());
         });
+    }
+
+    /// Notes the fingerprint from an invite, so that even the first visit is safe. Does not replace what an earlier
+    /// visit taught us: an invite may come from anybody.
+    pub fn expect(&self, invite: &Invite) {
+        if let Some(known) = net::known_as(&invite.address) {
+            self.shared.change_settings(|s| {
+                s.known_servers.entry(known).or_insert_with(|| invite.fingerprint.clone());
+            });
+        }
+    }
+
+    /// An invite to the server we last connected to. None if others would end up on their own PC with it.
+    pub fn invite(&self) -> Option<Invite> {
+        self.shared.with_settings(|s| {
+            let Bookmark { address, password } = s.last_server.clone();
+            let fingerprint = s.known_servers.get(&net::known_as(&address)?)?.clone();
+            (!is_this_pc(&address)).then_some(Invite { address, password, fingerprint })
+        })
     }
 
     pub fn join_channel(&self, channel: ChannelId, password: &str) {

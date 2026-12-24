@@ -7,16 +7,19 @@ supports Manpack in a release yet.
 
 ## Run it
 
-Server: start `manpack-server`. It writes `manpack-server.toml` (name, port, password, channels) and its
-certificate into the current folder. Channels can have channels inside, a topic, a password and a limit; players can
-add temporary ones, unless you switch that off. Players need UDP port 24800 open. Keep `server-key.der` secret, and keep both
-`.der` files when you move the server: they are how players recognise it.
+Server: start `manpack-server`. It writes `manpack-server.toml` (name, port, password, channels) and its certificate
+into the current folder. Channels can have channels inside, a topic, a password and a limit; players can add temporary
+ones, unless you switch that off. The server asks your router (UPnP) to open UDP port 24800 while it runs and then shows
+an invite link; without such a router, open the port yourself. `open_port = false` switches that off. Keep
+`server-key.der` secret, and keep both `.der` files when you move the server: they are how players recognise it.
 
 Admins can kick and ban from the app: put their user IDs (Settings, Identity) into `admins`. Bans are kept in
 `manpack-bans.toml`. They cover the identity, and the address unless somebody else is connected from it.
 
-Client: run the installer, which needs no administrator rights, or build it. Start `manpack`, enter a name and the server's address. `manpack --connect host:port` joins at once, and
-`manpack --profile folder` keeps a separate user with its own settings.
+Client: run the installer, which needs no administrator rights, or build it. Start `manpack`, enter a name and paste an
+invite link or the server's address. The link holds the address, the password and the server's fingerprint, so send it
+only to people who may join. `manpack --connect host:port` joins at once, and `manpack --profile folder` keeps a
+separate user with its own settings.
 
 The installed version looks for updates at every start and every six hours, downloads them and offers to restart; you can switch that off
 under Settings, About. It takes only updates signed with the developers' key. The programs themselves have no Windows

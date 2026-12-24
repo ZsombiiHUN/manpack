@@ -10,6 +10,7 @@
 mod congestion;
 mod e2e;
 mod identity;
+mod invite;
 mod message;
 mod sframe;
 mod text;
@@ -19,6 +20,7 @@ mod wire;
 
 pub use e2e::{Listener, SEAL_OVERHEAD, SharedSecret, Talker, VoiceKey, VoiceKeyPair};
 pub use identity::{Identity, PasswordKey, uid, verify_hello, verify_update};
+pub use invite::{Invite, spaced};
 pub use message::*;
 pub use text::{nickname, same_name, tidy};
 pub use tls::{

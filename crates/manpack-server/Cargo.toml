@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 manpack-proto.workspace = true
 bytes.workspace = true
+igd-next = { version = "0.18", default-features = false, features = ["aio_tokio"] }
 quinn.workspace = true
 serde.workspace = true
 tokio.workspace = true

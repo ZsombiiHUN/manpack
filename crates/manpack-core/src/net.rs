@@ -40,6 +40,11 @@ pub fn parse_address(text: &str) -> Option<(String, u16)> {
     (!host.is_empty() && !host.contains(char::is_whitespace)).then(|| (host.to_lowercase(), port))
 }
 
+/// The name under which a server's fingerprint is remembered
+pub fn known_as(address: &str) -> Option<String> {
+    parse_address(address).map(|(host, port)| format!("{host}:{port}"))
+}
+
 /// Stays connected to a server until it refuses us or the task is cancelled.
 pub async fn run(shared: Arc<Shared>, identity: Arc<Identity>, address: String, password: String) {
     let mut was_online = false;
@@ -153,11 +158,12 @@ async fn login(
 ) -> Result<(quinn::Connection, quinn::RecvStream, Arc<VoiceCrypto>), Failure> {
     let connection = dial(address).await?;
     let fingerprint = peer_fingerprint(&connection).ok_or_else(|| temporary("the server has no certificate"))?;
-    let known = parse_address(address).map_or_default(|(host, port)| format!("{host}:{port}"));
+    let known = known_as(address).unwrap_or_default();
     match shared.settings().known_servers.get(&known) {
         Some(expected) if *expected != fingerprint => {
             connection.close(0u32.into(), b"");
-            return Err(Failure::Final(Connection::Untrusted { address: known, fingerprint }));
+            let remembered = expected.clone();
+            return Err(Failure::Final(Connection::Untrusted { address: known, remembered, fingerprint }));
         }
         Some(_) => {}
         None => {

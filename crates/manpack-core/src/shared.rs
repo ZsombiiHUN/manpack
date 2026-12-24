@@ -24,6 +24,8 @@ pub enum Connection {
     Failed(String),
     /// The server's certificate is not the one we know. Either it was reinstalled, or somebody is in between.
     Untrusted {
+        /// The fingerprint we expected
+        remembered: String,
         address: String,
         fingerprint: String,
     },

@@ -4,7 +4,7 @@ use crate::updates::{State, Updates};
 use crate::widgets::{caret, choice, icon_button, level_meter, line, no_caret, person, primary_button, row, wide};
 use eframe::egui::{self, Align, Color32, Key, Layout, RichText, Ui};
 use egui_phosphor::fill as icon;
-use manpack_core::proto::{ChannelId, ChannelInfo, ClientId, ClientInfo, MAX_NAME, MAX_PASSWORD};
+use manpack_core::proto::{ChannelId, ChannelInfo, ClientId, ClientInfo, Invite, MAX_NAME, MAX_PASSWORD, spaced};
 use manpack_core::settings::{Bookmark, MicMode};
 use manpack_core::{Client, Connection, Manpack, Model, file_name, hotkey};
 use std::collections::{HashMap, HashSet};
@@ -14,6 +14,9 @@ use std::time::{Duration, Instant};
 
 /// How long a name shows when its owner last spoke
 const HEARD_FOR: Duration = Duration::from_secs(60);
+
+/// How long the button says that it copied something
+const COPIED_FOR: Duration = Duration::from_secs(2);
 
 /// From this many channels and people on, the list has a search field.
 const SEARCH_FROM: usize = 16;
@@ -59,6 +62,10 @@ pub struct App {
     name: String,
     address: String,
     password: String,
+    /// The invite that the address and the password come from
+    invite: Option<Invite>,
+    /// When an invite was last copied
+    copied: Option<Instant>,
     settings: SettingsPage,
     /// When each person was last talking
     heard: HashMap<ClientId, Instant>,
@@ -87,10 +94,16 @@ impl App {
             // Never hand one server's password to another
             last = Bookmark { address: address.to_owned(), password: String::new() };
         }
+        let invite = connect_to.and_then(Invite::parse);
+        if let Some(Invite { address, password, .. }) = invite.clone() {
+            last = Bookmark { address, password };
+        }
         let mut app = Self {
             name: settings.name,
             address: last.address,
             password: last.password,
+            invite,
+            copied: None,
             manpack,
             settings: SettingsPage::default(),
             heard: HashMap::new(),
@@ -114,8 +127,10 @@ impl App {
             Some("Enter the name others will see.")
         } else if self.name.trim().len() > MAX_NAME {
             Some("That name is too long.")
+        } else if self.address.contains("://") {
+            Some("That invite link is not complete. Copy all of it, from manpack:// to the end.")
         } else if manpack_core::parse_address(&self.address).is_none() {
-            Some("Enter the server's address, for example voice.example.com or 192.168.1.20:24800.")
+            Some("Paste an invite link, or enter an address such as voice.example.com or 192.168.1.20:24800.")
         } else {
             None
         }
@@ -124,6 +139,9 @@ impl App {
     fn connect(&mut self) {
         let (name, address, password) =
             (self.name.trim().to_owned(), self.address.trim().to_owned(), self.password.clone());
+        if let Some(invite) = self.invite.as_ref().filter(|i| i.address == address) {
+            self.manpack.expect(invite);
+        }
         self.manpack.shared.change_settings(|s| {
             s.name = name;
             s.last_server = Bookmark { address: address.clone(), password: password.clone() };
@@ -142,32 +160,26 @@ impl App {
                     ui.label(reason);
                 });
             }
-            Connection::Untrusted { address, fingerprint } => {
-                notice(ui, |ui| {
-                    ui.label(bold("This server's identity has changed", 14.5).color(theme::ALERT));
-                    ui.label(
-                        "It may have been reinstalled, or somebody may be intercepting your connection. \
-                         Ask the server's owner whether this is its fingerprint:",
-                    );
-                    ui.add(egui::Label::new(RichText::new(fingerprint).monospace()).wrap());
-                    if ui.button("The fingerprint is right, connect").clicked() {
-                        self.manpack.trust(address, fingerprint);
-                        self.connect();
-                    }
-                });
+            Connection::Untrusted { address, remembered, fingerprint } => {
+                self.changed_server(ui, address, remembered, fingerprint);
             }
             _ => {}
         }
         let mut enter = false;
         for (label, value, secret) in [
             ("Your name", &mut self.name, false),
-            ("Server address", &mut self.address, false),
+            ("Server address or invite link", &mut self.address, false),
             ("Server password, if it has one", &mut self.password, true),
         ] {
             let label = ui.label(dim(label));
             ui.add_space(-4.0);
             let response = ui.add(field(value, secret)).labelled_by(label.id);
             enter |= response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        }
+        if let Some(invite) = Invite::parse(&self.address) {
+            self.address.clone_from(&invite.address);
+            self.password.clone_from(&invite.password);
+            self.invite = Some(invite);
         }
         ui.add_space(4.0);
         let problem = self.problem();
@@ -179,6 +191,37 @@ impl App {
             ui.label(dim(problem));
         }
         self.recent_servers(ui);
+    }
+
+    /// Another server answered than the one we know. Stands above the fields.
+    fn changed_server(&mut self, ui: &mut Ui, address: &str, remembered: &str, fingerprint: &str) {
+        notice(ui, |ui| {
+            ui.label(bold("This is not the server you know", 14.5).color(theme::ALERT));
+            ui.label(format!("Manpack remembers another server at {address} and has not connected."));
+            if manpack_core::is_this_pc(address) {
+                ui.label("This address is your own PC, so that is normal if you started another server here.");
+                ui.label("Compare the fingerprint with the one your server shows when it starts.");
+            } else {
+                ui.label(
+                    "That is normal if its owner set it up again. If not, somebody may be pretending to be the server.",
+                );
+                ui.label("Ask the owner for the fingerprint. The server shows it when it starts.");
+            }
+            ui.columns_const(|columns: &mut [Ui; 2]| {
+                for (ui, (title, value)) in columns.iter_mut().zip([("Remembered", remembered), ("Now", fingerprint)]) {
+                    ui.label(dim(title));
+                    ui.add_space(-4.0);
+                    ui.add(egui::Label::new(RichText::new(four_lines(value)).monospace()).extend());
+                }
+            });
+            if wide(ui, egui::Button::new("Do not connect"), 36.0).clicked() {
+                self.manpack.disconnect();
+            }
+            if wide(ui, egui::Button::new("\"Now\" is right, connect"), 36.0).clicked() {
+                self.manpack.trust(address, fingerprint);
+                self.connect();
+            }
+        });
     }
 
     fn recent_servers(&mut self, ui: &mut Ui) {
@@ -245,6 +288,18 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if icon_button(ui, icon::SIGN_OUT, "Leave", false).clicked() {
                     self.manpack.disconnect();
+                }
+                if let Some(invite) = self.manpack.invite() {
+                    let copied = self.copied.is_some_and(|at| at.elapsed() < COPIED_FOR);
+                    let (symbol, text) = match (copied, invite.password.is_empty()) {
+                        (true, _) => (icon::CHECK, "Copied"),
+                        (false, true) => (icon::LINK, "Copy invite link"),
+                        (false, false) => (icon::LINK, "Copy invite link, with the password in it"),
+                    };
+                    if icon_button(ui, symbol, text, false).clicked() {
+                        ui.ctx().copy_text(invite.to_string());
+                        self.copied = Some(Instant::now());
+                    }
                 }
                 if model.is_admin() && icon_button(ui, icon::PROHIBIT, "Banned people", false).clicked() {
                     self.manpack.list_bans();
@@ -771,6 +826,13 @@ fn question(ui: &mut Ui, label: &str, value: &mut String, secret: bool, first: b
 
 fn field(value: &mut String, secret: bool) -> egui::TextEdit<'_> {
     egui::TextEdit::singleline(value).password(secret).margin(egui::vec2(10.0, 9.0)).desired_width(f32::INFINITY)
+}
+
+/// A fingerprint in a narrow column
+fn four_lines(fingerprint: &str) -> String {
+    let groups = spaced(fingerprint);
+    let groups: Vec<_> = groups.split(' ').collect();
+    groups.chunks(4).map(|line| line.join(" ")).collect::<Vec<_>>().join("\n")
 }
 
 /// Something went wrong and the user should read it

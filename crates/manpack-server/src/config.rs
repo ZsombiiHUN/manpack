@@ -12,6 +12,8 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub struct Config {
     pub name: String,
     pub listen: SocketAddr,
+    /// Ask the router to let players on the internet in
+    pub open_port: bool,
     pub password: String,
     pub max_clients: u16,
     /// From one internet connection; 0 for no limit
@@ -60,6 +62,7 @@ impl Default for Config {
         Self {
             name: "Manpack server".into(),
             listen: ([0, 0, 0, 0], manpack_proto::DEFAULT_PORT).into(),
+            open_port: true,
             password: String::new(),
             max_clients: 100,
             max_per_address: 16,
@@ -85,6 +88,10 @@ name = "Manpack server"
 
 # Players need this UDP port open. Use "[::]:24800" for IPv6.
 listen = "0.0.0.0:24800"
+
+# Ask the router (UPnP) to open that port for players on the internet while the server runs, and show an invite link.
+# Set this to false if only people in your own network or VPN should be able to join.
+open_port = true
 
 # Leave empty for a server anyone can join.
 password = ""

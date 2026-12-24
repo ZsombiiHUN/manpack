@@ -1,7 +1,7 @@
 //! Real server, real connections, real codec; only the audio devices are simulated.
 #![allow(clippy::unwrap_used, clippy::panic, reason = "a test or tool may fail loudly")]
 
-use manpack_core::proto::{FRAME, generate_certificate};
+use manpack_core::proto::{FRAME, Invite, generate_certificate};
 use manpack_core::settings::{MicMode, Profile, Settings};
 use manpack_core::{Connection, Manpack};
 use manpack_server::{Channel, Config, Server};
@@ -298,11 +298,45 @@ fn passwords_identity_and_certificates() {
     let server = TestServer::start(&Config { listen: port, ..config() }, generate_certificate().unwrap());
     b.manpack.connect(&address, "");
     wait("the warning", || matches!(b.connection(), Connection::Untrusted { .. }));
-    let Connection::Untrusted { address: known, fingerprint } = b.connection() else { unreachable!() };
+    let Connection::Untrusted { address: known, remembered, fingerprint } = b.connection() else { unreachable!() };
+    assert_ne!(remembered, fingerprint);
     assert_eq!(fingerprint, server.server.as_ref().unwrap().fingerprint());
     b.manpack.trust(&known, &fingerprint);
     b.manpack.connect(&address, "");
     b.wait_online();
+}
+
+#[test]
+fn an_invite_makes_the_first_visit_safe() {
+    let server = TestServer::start(&config(), generate_certificate().unwrap());
+    let address = server.address.to_string();
+    let real = server.server.as_ref().unwrap().fingerprint().to_owned();
+    let invite = |fingerprint: &str| Invite {
+        address: address.clone(),
+        password: String::new(),
+        fingerprint: fingerprint.to_owned(),
+    };
+    let (a, b) = (Peer::new("a"), Peer::new("b"));
+    a.manpack.expect(&invite(&real));
+    a.manpack.connect(&address, "");
+    a.wait_online();
+    // Somebody else answers than the one who sent the invite
+    let other = "0".repeat(64);
+    b.manpack.expect(&invite(&other));
+    b.manpack.connect(&address, "");
+    wait("the warning", || matches!(b.connection(), Connection::Untrusted { .. }));
+    let expected = Connection::Untrusted { address: address.clone(), remembered: other, fingerprint: real.clone() };
+    assert_eq!(b.connection(), expected);
+    // Here the server's address is 127.0.0.1, which would lead others to their own PC
+    assert_eq!(a.manpack.invite(), None);
+    for (address, own) in [("LOCALHOST", true), ("[::1]:5", true), ("127.0.0.1", true), ("192.168.1.2", false)] {
+        assert_eq!(manpack_core::is_this_pc(address), own, "{address}");
+    }
+    // An invite does not replace what we know
+    a.manpack.expect(&invite(&"1".repeat(64)));
+    a.manpack.disconnect();
+    a.manpack.connect(&address, "");
+    a.wait_online();
 }
 
 #[test]

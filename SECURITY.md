@@ -28,13 +28,16 @@ pieces fit together. That is in `crates/manpack-proto/src`.
 ## What is protected
 
 - **From people on the network:** everything. On the first visit to a server the app has no way to know its certificate,
-  and remembers the one it gets; compare the fingerprint that the server prints if that matters.
+  and remembers the one it gets, unless you join with an invite link, which contains the right fingerprint.
+  Without one, compare the fingerprint that the server prints if that matters.
 - **From the server:** what is said. It cannot listen, forge a voice, or play an old recording as if it were live.
 - **From other players:** the server limits what one player and one internet connection can use up, slows floods down,
   and refuses names that only look like somebody else's.
 
 ## What is not
 
+- An invite link contains the password: whoever gets it can join. Change the password to make old links useless.
+- While it runs, the server asks the router to open its port to the internet (`open_port`). Give it a password.
 - The server sees who is in which channel and who talks when, and reads plugin messages. It could introduce a stranger
   under a familiar name; compare user IDs.
 - Somebody in the channel who works together with the server could imitate a voice there, because all listeners hold the
