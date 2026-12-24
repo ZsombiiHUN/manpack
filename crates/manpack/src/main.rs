@@ -3,6 +3,7 @@
 mod app;
 mod settings_page;
 mod theme;
+mod updates;
 mod widgets;
 
 use eframe::egui;
@@ -10,6 +11,9 @@ use manpack_core::Manpack;
 use manpack_core::settings::Profile;
 
 fn main() {
+    // First of all: the installer starts this program for its own purposes, too. Also installs an update that was
+    // downloaded last time.
+    velopack::VelopackApp::build().run();
     if let Err(e) = run() {
         report(&format!("Manpack could not start.\n\n{e}"));
         std::process::exit(1);

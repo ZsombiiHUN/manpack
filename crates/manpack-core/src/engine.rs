@@ -1,6 +1,7 @@
 //! Everything between the devices and the network, in 10 ms steps. Knows neither, so tests can drive it.
 
 use crate::dsp::{Limiter, MicChain, to_f32, to_i16};
+use crate::echo::EchoCancel;
 use crate::jitter::{JitterBuffer, Pull, Stats};
 use crate::plugin::Plugins;
 use crate::settings::MicMode;
@@ -24,6 +25,8 @@ pub struct Engine {
     shared: Arc<Shared>,
     plugins: Arc<Plugins>,
     events: mpsc::Receiver<AudioEvent>,
+    /// Only while switched on
+    echo: Option<Box<EchoCancel>>,
     mic: MicChain,
     encoder: opus::Encoder,
     bitrate: i32,
@@ -54,6 +57,7 @@ impl Engine {
             shared,
             plugins,
             events,
+            echo: None,
             mic: MicChain::default(),
             encoder,
             bitrate: 0,
@@ -91,6 +95,12 @@ impl Engine {
     /// One block from the microphone.
     pub fn capture(&mut self, block: &mut [f32; FRAME]) {
         let view = self.shared.view();
+        if view.echo_cancellation != self.echo.is_some() {
+            self.echo = view.echo_cancellation.then(Box::default);
+        }
+        if let Some(echo) = &mut self.echo {
+            echo.clean(block);
+        }
         let level = self.mic.process(block, view.mic);
         self.shared.controls.set_level(level);
         self.sequence = self.sequence.wrapping_add(1);
@@ -213,6 +223,9 @@ impl Engine {
             }
         }
         self.mix.iter_mut().for_each(|s| *s = (*s * view.output_gain).clamp(-1.0, 1.0));
+        if let Some(echo) = &mut self.echo {
+            echo.played(&self.mix, channels);
+        }
         &self.mix
     }
 

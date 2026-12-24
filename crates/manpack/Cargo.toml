@@ -10,6 +10,9 @@ eframe = "0.38"
 egui-phosphor = { version = "0.15", default-features = false, features = ["fill"] }
 raw-window-handle = "0.6"
 manpack-core.workspace = true
+# The same version as in .config/dotnet-tools.json
+velopack = { version = "=1.2.161", features = ["public-utils"] }
+serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging"] }

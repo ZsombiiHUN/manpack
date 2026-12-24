@@ -1,12 +1,14 @@
 use crate::settings_page::SettingsPage;
 use crate::theme::{self, bold, dim};
+use crate::updates::{State, Updates};
 use crate::widgets::{caret, choice, icon_button, level_meter, line, no_caret, person, primary_button, row, wide};
 use eframe::egui::{self, Align, Color32, Key, Layout, RichText, Ui};
 use egui_phosphor::fill as icon;
 use manpack_core::proto::{ChannelId, ChannelInfo, ClientId, ClientInfo, MAX_NAME, MAX_PASSWORD};
 use manpack_core::settings::{Bookmark, MicMode};
-use manpack_core::{Client, Connection, Manpack, Model, hotkey};
+use manpack_core::{Client, Connection, Manpack, Model, file_name, hotkey};
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
@@ -34,6 +36,7 @@ enum Dialog {
         ban: bool,
     },
     Bans,
+    NewPlugin(PathBuf),
 }
 
 /// Per level, in points
@@ -65,6 +68,8 @@ pub struct App {
     /// Channels whose inner channels are hidden
     folded: HashSet<ChannelId>,
     search: String,
+    updates: Updates,
+    plugins_checked: Option<Instant>,
 }
 
 impl App {
@@ -73,6 +78,7 @@ impl App {
         theme::color_title_bar(cc);
         let ctx = cc.egui_ctx.clone();
         let _ = manpack.shared.repaint.set(Box::new(move || ctx.request_repaint()));
+        let updates = Updates::start(manpack.shared.clone());
         let settings = manpack.shared.settings();
         let mut last = settings.last_server;
         if let Some(address) = &connect_to
@@ -92,6 +98,8 @@ impl App {
             dialog: None,
             folded: HashSet::new(),
             search: String::new(),
+            updates,
+            plugins_checked: None,
         };
         // Without a name yet, the page asks for one first
         if connect_to.is_some() && app.problem().is_none() {
@@ -397,6 +405,12 @@ impl App {
             (_, _, true) => ", mic off",
             _ => "",
         };
+        // Whoever shares our channel in a game needs the plugins we use
+        let ours = model.clients.get(&model.own_id).map(|c| &c.info);
+        let missing: Vec<&String> = ours
+            .filter(|o| o.channel == info.channel)
+            .map(|o| o.data.keys().filter(|plugin| !info.data.contains_key(*plugin)).collect())
+            .unwrap_or_default();
         let response = row(
             ui,
             &format!("{}{state}", info.name),
@@ -411,6 +425,11 @@ impl App {
                     && let Some(ago) = self.heard.get(&info.id).map(Instant::elapsed).filter(|t| *t < HEARD_FOR)
                 {
                     ui.label(dim(format!("{} s", ago.as_secs().max(1))).small());
+                }
+                for plugin in missing {
+                    let name = self.plugin_name(plugin);
+                    let hint = format!("{} does not use {name}, or it is not running.", info.name);
+                    ui.label(RichText::new(format!("no {name}")).small().color(theme::ALERT)).on_hover_text(hint);
                 }
                 if info.admin {
                     ui.label(dim(icon::STAR).size(14.0)).on_hover_text("Admin");
@@ -453,9 +472,13 @@ impl App {
                 }
             }
             for (plugin, data) in &info.data {
-                let first_line = data.lines().next().unwrap_or_default();
-                let short: String = first_line.chars().take(60).collect();
-                ui.label(dim(format!("{plugin}: {short}")).small());
+                ui.label(dim(self.plugin_name(plugin)));
+                ui.add_space(-4.0);
+                for text in data.lines().take(8) {
+                    // Without markers such as <NAME>, which plugins put around their text
+                    let text = text.split(['<', '>']).max_by_key(|part| part.len()).unwrap_or_default();
+                    line(ui, RichText::new(text.chars().take(60).collect::<String>()).small());
+                }
             }
             if ui.button("Copy user ID").clicked() {
                 ui.ctx().copy_text(info.uid.clone());
@@ -476,12 +499,28 @@ impl App {
         }
     }
 
+    fn plugin_name(&self, id: &str) -> String {
+        self.manpack.loaded_plugins().into_iter().find(|p| p.id == id).map_or_else(|| id.to_owned(), |p| p.name)
+    }
+
     fn own_controls(&mut self, ui: &mut Ui, online: bool) {
         let controls = &self.manpack.shared.controls;
         let (muted, deafened) = (controls.mic_muted.load(Relaxed), controls.deafened.load(Relaxed));
         let live = controls.transmitting.load(Relaxed);
         let level = controls.level();
         let devices = manpack_core::lock(&self.manpack.shared.devices).clone();
+        if let State::Ready(asset) = self.updates.state() {
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Restart").clicked() && self.updates.install(&self.manpack.shared) {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        line(ui, RichText::new(format!("Version {} is ready", asset.Version)));
+                    });
+                });
+            });
+        }
         if let Some(text) = self.manpack.shared.notice() {
             notice(ui, |ui| ui.label(text));
         }
@@ -544,6 +583,21 @@ impl App {
         });
     }
 
+    /// Asks about plugins that a mod has put into the folder.
+    fn look_for_plugins(&mut self) {
+        if self.dialog.is_some() || self.plugins_checked.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+            return;
+        }
+        self.plugins_checked = Some(Instant::now());
+        let new = self.manpack.plugin_files().into_iter().find(|path| {
+            let file = file_name(path);
+            self.manpack
+                .shared
+                .with_settings(|s| !s.known_plugins.contains(&file) && !s.enabled_plugins.contains(&file))
+        });
+        self.dialog = new.map(Dialog::NewPlugin);
+    }
+
     fn dialog_window(&mut self, ctx: &egui::Context, model: &Model) {
         let Some(dialog) = &mut self.dialog else { return };
         // Some(true) to go on, Some(false) to give up
@@ -584,6 +638,14 @@ impl App {
                         false => "They are disconnected, and may come back.",
                     }));
                     (true, if *ban { "Ban" } else { "Kick" })
+                }
+                Dialog::NewPlugin(path) => {
+                    ui.heading("New plugin");
+                    ui.label(format!("{} was added to Manpack.", file_name(path)));
+                    ui.label(dim(
+                        "Switch it on only if you know where it comes from: a plugin can do anything on this PC.",
+                    ));
+                    (true, "Switch on")
                 }
                 Dialog::Bans => {
                     ui.heading("Banned people");
@@ -626,7 +688,16 @@ impl App {
                 }
                 Dialog::Remove { client, ban } => self.manpack.remove_client(client.id, *ban),
                 Dialog::Bans => {}
+                Dialog::NewPlugin(path) => self.manpack.switch_plugin(path, true),
             }
+        }
+        if let Dialog::NewPlugin(path) = dialog
+            && (answer == Some(false) || shown.should_close())
+        {
+            let file = file_name(path);
+            self.manpack.shared.change_settings(|s| {
+                s.known_plugins.insert(file);
+            });
         }
         if let Some(uid) = unban {
             self.manpack.unban(&uid);
@@ -654,7 +725,9 @@ impl eframe::App for App {
         egui::Panel::bottom("own").frame(bar).show_separator_line(false).show(ui, |ui| self.own_controls(ui, online));
         let page = egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(12, 6));
         if self.settings.is_open() {
-            egui::CentralPanel::default().frame(page).show(ui, |ui| self.settings.show(ui, &self.manpack));
+            egui::CentralPanel::default()
+                .frame(page)
+                .show(ui, |ui| self.settings.show(ui, &self.manpack, &self.updates));
         } else {
             if online {
                 egui::Panel::top("server").frame(page).show(ui, |ui| self.server_header(ui, &model));
@@ -668,9 +741,12 @@ impl eframe::App for App {
             });
         }
         if !online {
-            self.dialog = None;
+            if !matches!(self.dialog, Some(Dialog::NewPlugin(_))) {
+                self.dialog = None;
+            }
             self.folded.clear();
         }
+        self.look_for_plugins();
         self.dialog_window(&ctx, &model);
         // For the level meter. Behind a game only the seconds since somebody spoke move on; whatever else changes
         // asks for a new picture itself.

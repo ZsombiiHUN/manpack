@@ -74,6 +74,7 @@ impl Peer {
         let settings = Settings {
             name: name.into(),
             mic_mode: MicMode::AlwaysOn,
+            echo_cancellation: false,
             noise_suppression: false,
             auto_gain: false,
             ..Settings::default()
@@ -498,6 +499,20 @@ fn plugin_written_in_c() {
     saw(&a, "[probe] shutdown");
     wait("the plugin to go", || a.manpack.loaded_plugins().is_empty());
     std::fs::remove_file(&path).expect("the file is free again");
+
+    // A mod replaces its running plugin: renames it, which Windows allows, and puts the new one there
+    let path = b.manpack.loaded_plugins()[0].path.clone();
+    std::fs::rename(&path, path.with_extension("old")).unwrap();
+    std::fs::copy(&tone, &path).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(5))
+        .unwrap();
+    b.manpack.check_plugin_files();
+    saw(&b, "tone plugin ready");
+    std::fs::remove_file(path.with_extension("old")).expect("the old file is free again");
 
     // The example compiles and loads, and nonsense is refused
     a.manpack.load_plugin(&tone);

@@ -3,6 +3,7 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
 
 const HELLO_CONTEXT: &[u8] = b"manpack hello v2";
+const UPDATE_CONTEXT: &[u8] = b"manpack update v1";
 const PASSWORD_CONTEXT: &[u8] = b"manpack password v1";
 
 /// A user's key pair. The public half is who they are on every server; there are no accounts.
@@ -44,6 +45,22 @@ impl Identity {
             voice_key,
         }
     }
+}
+
+impl Identity {
+    /// For releases of the app. The signature is text.
+    pub fn sign_update(&self, list: &[u8]) -> String {
+        crate::tls::hex(&self.sign(&[UPDATE_CONTEXT, list]))
+    }
+}
+
+pub fn verify_update(public_key: &[u8; 32], list: &[u8], signature: &str) -> bool {
+    let bytes: Option<Vec<u8>> = signature
+        .as_bytes()
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+        .collect();
+    bytes.is_some_and(|b| verify(public_key, &[UPDATE_CONTEXT, list], &b))
 }
 
 pub(crate) fn verify(public_key: &[u8; 32], parts: &[&[u8]], signature: &[u8]) -> bool {

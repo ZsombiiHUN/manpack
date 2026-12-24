@@ -3,11 +3,27 @@
 [graph]
 targets = ["x86_64-pc-windows-msvc"]
 
+[advisories]
+# All in zip 8, which velopack still needs. They are about unpacking hostile archives; the updater opens only
+# packages whose checksum we signed, and never calls the extract functions. Remove when velopack moves to a newer zip.
+ignore = [
+    "RUSTSEC-2026-0367",
+    "RUSTSEC-2026-0368",
+    "RUSTSEC-2026-0369",
+    "RUSTSEC-2026-0429",
+    "RUSTSEC-2026-0545",
+    "RUSTSEC-2026-0546",
+    "RUSTSEC-2026-0547",
+    "RUSTSEC-2026-0548",
+]
+
 [licenses]
 # All fit into an MPL-2.0 program
 allow = [
     "MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "BSL-1.0", "MPL-2.0", "Unicode-3.0",
     "OFL-1.1", "Ubuntu-font-1.0",
+    # The list of web certificate authorities, which the updater uses
+    "CDLA-Permissive-2.0",
 ]
 
 [bans]

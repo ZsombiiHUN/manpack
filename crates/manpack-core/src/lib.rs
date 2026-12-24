@@ -3,6 +3,7 @@
 mod crypto;
 pub mod device;
 pub mod dsp;
+pub mod echo;
 pub mod engine;
 pub mod hotkey;
 pub mod jitter;
@@ -41,6 +42,11 @@ pub struct Manpack {
 impl Manpack {
     /// Starts everything, with this PC's audio devices.
     pub fn start(profile: Profile) -> Result<Self, Error> {
+        // COM first and for good. Otherwise the audio thread starts it, and if a plugin does the same while Windows is
+        // still loading its DLL, both wait for each other for ever.
+        let mut cookie = std::ptr::null_mut();
+        // SAFETY: only writes the cookie, which would be needed to undo it
+        unsafe { windows_sys::Win32::System::Com::CoIncrementMTAUsage(&mut cookie) };
         let (mut manpack, engine) = Self::without_devices(profile)?;
         let (shared, quit) = (manpack.shared.clone(), manpack.quit.clone());
         manpack
@@ -56,6 +62,7 @@ impl Manpack {
                 shared.controls.push_to_talk.store(down, Relaxed);
                 if round % 200 == 0 {
                     shared.save_settings();
+                    let _ = shared.plugin_tasks.send(Task::CheckFiles);
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -175,6 +182,29 @@ impl Manpack {
     /// The result shows up in the log and in loaded_plugins().
     pub fn load_plugin(&self, path: &Path) {
         let _ = self.shared.plugin_tasks.send(Task::Load(path.to_owned()));
+    }
+
+    /// Loads plugins again whose files were replaced; `start` does this every second.
+    pub fn check_plugin_files(&self) {
+        let _ = self.shared.plugin_tasks.send(Task::CheckFiles);
+    }
+
+    /// Remembers the choice, too.
+    pub fn switch_plugin(&self, path: &Path, on: bool) {
+        let file = file_name(path);
+        self.shared.change_settings(|s| {
+            s.known_plugins.insert(file.clone());
+            if on {
+                s.enabled_plugins.insert(file);
+            } else {
+                s.enabled_plugins.remove(&file);
+            }
+        });
+        if on {
+            self.load_plugin(path);
+        } else {
+            self.unload_plugin(path);
+        }
     }
 
     pub fn unload_plugin(&self, path: &Path) {

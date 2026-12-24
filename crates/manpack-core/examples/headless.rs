@@ -79,6 +79,7 @@ fn main() {
     manpack.shared.change_settings(|s| {
         s.name = PathBuf::from(&folder).file_name().unwrap_or_default().to_string_lossy().into_owned();
         s.mic_mode = MicMode::PushToTalk;
+        s.echo_cancellation = false;
         s.noise_suppression = false;
         s.auto_gain = false;
     });

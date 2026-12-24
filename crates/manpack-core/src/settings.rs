@@ -46,11 +46,16 @@ pub struct Settings {
     pub push_to_talk_key: u16,
     /// Voice activation: how sure the speech detector must be, 0 to 1
     pub voice_threshold: f32,
+    /// Takes what the speakers play out of the microphone
+    pub echo_cancellation: bool,
     pub noise_suppression: bool,
     pub auto_gain: bool,
     pub mic_gain_db: f32,
     pub output_gain_db: f32,
     pub enabled_plugins: BTreeSet<String>,
+    /// Files the user was asked about
+    pub known_plugins: BTreeSet<String>,
+    pub automatic_updates: bool,
     /// Volume in dB by client UID
     pub volumes: BTreeMap<String, f32>,
     /// Certificate fingerprint by server address
@@ -68,11 +73,14 @@ impl Default for Settings {
             mic_mode: MicMode::PushToTalk,
             push_to_talk_key: 0x14, // Caps Lock
             voice_threshold: 0.6,
+            echo_cancellation: true,
             noise_suppression: true,
             auto_gain: true,
             mic_gain_db: 0.0,
             output_gain_db: 0.0,
             enabled_plugins: BTreeSet::new(),
+            known_plugins: BTreeSet::new(),
+            automatic_updates: true,
             volumes: BTreeMap::new(),
             known_servers: BTreeMap::new(),
         }

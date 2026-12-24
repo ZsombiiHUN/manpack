@@ -122,6 +122,7 @@ pub struct AudioView {
     pub muted: HashSet<ClientId>,
     /// Linear gain; 1 if missing
     pub gains: HashMap<ClientId, f32>,
+    pub echo_cancellation: bool,
     pub mic: crate::dsp::MicOptions,
     pub mic_mode: MicMode,
     /// By a plugin
@@ -462,6 +463,7 @@ fn build_view(model: &Model, settings: &Settings, wishes: &BTreeMap<String, Plug
             .iter()
             .filter_map(|(id, c)| Some((*id, crate::dsp::db_to_gain(*settings.volumes.get(&c.info.uid)?))))
             .collect(),
+        echo_cancellation: settings.echo_cancellation,
         mic: crate::dsp::MicOptions {
             noise_suppression: settings.noise_suppression,
             auto_gain: settings.auto_gain,

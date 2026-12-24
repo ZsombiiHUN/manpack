@@ -6,15 +6,22 @@ use libloading::Library;
 use manpack_plugin_api as api;
 use manpack_plugin_api::{ManpackHost, ManpackPlugin};
 use manpack_proto::*;
+use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, mpsc};
+use std::time::{Duration, SystemTime};
+
+/// How long nobody may have written to a plugin before it is loaded again
+const SETTLED: Duration = Duration::from_secs(1);
 
 /// Work for the plugin thread.
 pub enum Task {
     Load(PathBuf),
     Unload(PathBuf),
+    /// Load plugins again whose files were replaced
+    CheckFiles,
     Connected(ClientId),
     Disconnected,
     Joined(ClientId),
@@ -71,12 +78,18 @@ pub struct Plugins {
     shared: Arc<Shared>,
     /// Held for reading during audio callbacks, so that taking a plugin off the list waits for them
     loaded: RwLock<Vec<Arc<Loaded>>>,
+    /// Files that should run, and when each was last written at the time it was loaded
+    wanted: Mutex<BTreeMap<PathBuf, Option<SystemTime>>>,
+}
+
+fn written(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).ok()?.modified().ok()
 }
 
 impl Plugins {
     /// Starts the plugin thread.
     pub fn start(shared: Arc<Shared>, tasks: mpsc::Receiver<Task>) -> (Arc<Self>, std::thread::JoinHandle<()>) {
-        let plugins = Arc::new(Self { shared, loaded: RwLock::default() });
+        let plugins = Arc::new(Self { shared, loaded: RwLock::default(), wanted: Mutex::default() });
         let own = plugins.clone();
         let thread = std::thread::Builder::new()
             .name("plugins".into())
@@ -107,11 +120,26 @@ impl Plugins {
         // SAFETY (all callbacks below): the plugin is in the list, so it is initialized and not shut down,
         // and this is the plugin thread.
         match task {
-            Task::Load(path) => match self.load(&path) {
-                Ok(info) => self.shared.log(format!("Plugin {} {} loaded", info.name, info.version)),
-                Err(e) => self.shared.log(format!("Could not load {}: {e}", path.display())),
-            },
-            Task::Unload(path) => self.unload(&path),
+            Task::Load(path) => self.start_plugin(&path),
+            Task::Unload(path) => {
+                lock(&self.wanted).remove(&path);
+                self.unload(&path);
+            }
+            Task::CheckFiles => {
+                let changed = |path: &Path, before: &Option<SystemTime>| {
+                    let now = written(path);
+                    // Somebody may still be writing to it
+                    let finished = now.and_then(|t| t.elapsed().ok()).is_some_and(|age| age > SETTLED);
+                    now != *before && (finished || now.is_some_and(|t| t > SystemTime::now()))
+                };
+                let changed: Vec<_> =
+                    lock(&self.wanted).iter().filter(|(p, t)| changed(p, t)).map(|(p, _)| p.clone()).collect();
+                for path in changed {
+                    self.shared.log(format!("{} has changed", path.display()));
+                    self.unload(&path);
+                    self.start_plugin(&path);
+                }
+            }
             Task::Quit => {}
             Task::Connected(own) => self.all().iter().for_each(|p| tell_connected(p, own)),
             Task::Disconnected => {
@@ -151,6 +179,14 @@ impl Plugins {
             if connected && let Some(f) = pick(&p.plugin) {
                 call(f);
             }
+        }
+    }
+
+    fn start_plugin(&self, path: &Path) {
+        lock(&self.wanted).insert(path.to_owned(), written(path));
+        match self.load(path) {
+            Ok(info) => self.shared.log(format!("Plugin {} {} loaded", info.name, info.version)),
+            Err(e) => self.shared.log(format!("Could not load {}: {e}", path.display())),
         }
     }
 

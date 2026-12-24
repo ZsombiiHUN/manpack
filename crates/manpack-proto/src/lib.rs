@@ -12,7 +12,7 @@ mod voice;
 mod wire;
 
 pub use e2e::{Listener, SEAL_OVERHEAD, SharedSecret, Talker, VoiceKey, VoiceKeyPair};
-pub use identity::{Identity, password_proof, uid, verify_hello};
+pub use identity::{Identity, password_proof, uid, verify_hello, verify_update};
 pub use message::*;
 pub use tls::{client_config, fingerprint, generate_certificate, peer_fingerprint, server_config, session_binding};
 pub use voice::{RelayedVoice, VoicePacket};

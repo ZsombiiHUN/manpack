@@ -3,7 +3,7 @@
 Self-hosted voice chat with an open plugin API, made for radio mods in games such as Arma 3.
 
 **Status: early development.** Windows 64-bit. The protocol and the plugin API may still change. No radio mod
-supports Manpack yet.
+supports Manpack in a release yet.
 
 ## Run it
 
@@ -15,8 +15,15 @@ add temporary ones, unless you switch that off. Players need UDP port 24800 open
 Admins can kick and ban from the app: put their user IDs (Settings, Identity) into `admins`. Bans are kept in
 `manpack-bans.toml`. They cover the identity, and the address unless somebody else is connected from it.
 
-Client: start `manpack`, enter a name and the server's address. `manpack --connect host:port` joins at once, and
+Client: run the installer, which needs no administrator rights, or build it. Start `manpack`, enter a name and the server's address. `manpack --connect host:port` joins at once, and
 `manpack --profile folder` keeps a separate user with its own settings.
+
+The installed version looks for updates every six hours, downloads them and offers to restart; you can switch that off
+under Settings, About. It takes only updates signed with the developers' key. The programs themselves have no Windows
+code signature yet, so SmartScreen warns about the installer.
+
+A mod may put its plugin into `%APPDATA%\Manpack\plugins`. Manpack asks before it runs a new one, and loads it again
+when the mod replaces the file.
 
 ## Build it
 
@@ -26,7 +33,9 @@ Needs Rust, the Visual Studio C++ tools and CMake (it comes with Visual Studio).
     cargo test
 
 To try it alone, `cargo run --example bots -- 127.0.0.1 speech.wav 3` adds talking bots to a server, and
-`cargo run --example mic_lab -- speech.wav` scores the microphone processing. Both need a 48 kHz, 16-bit mono file.
+`cargo run --example mic_lab -- speech.wav` scores the microphone processing, `echo_lab` the echo cancellation. They need a 48 kHz, 16-bit mono file.
+
+`release.ps1` builds the installer, the update files and the server; it needs the .NET SDK.
 
 ## How it works
 
@@ -41,7 +50,7 @@ To try it alone, `cargo run --example bots -- 127.0.0.1 speech.wav 3` adds talki
   it; the server drops that copy for listeners who lose no packets.
 - **Identity:** a key pair on the player's PC, no accounts. Clients remember each server's certificate and warn when
   it changes.
-- **Audio:** Opus in 10 ms frames, an adaptive jitter buffer, noise suppression, automatic gain and voice activation
+- **Audio:** Opus in 10 ms frames, an adaptive jitter buffer, echo cancellation (WebRTC's AEC3), noise suppression, automatic gain and voice activation
   by speech detection.
 - **Plugins:** DLLs that use one C header, `crates/manpack-plugin-api/include/manpack_plugin.h`. They can change the
   microphone, each voice and the final mix, mute players, work the microphone and send each other messages. See

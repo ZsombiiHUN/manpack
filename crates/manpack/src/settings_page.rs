@@ -1,4 +1,5 @@
 use crate::theme::{self, dim};
+use crate::updates::{State, Updates};
 use crate::widgets::{choice, group, icon_button, level_meter, switch};
 use eframe::egui::{self, RichText, Ui};
 use egui_phosphor::fill as icon;
@@ -14,6 +15,7 @@ enum Tab {
     Plugins,
     Identity,
     Log,
+    About,
 }
 
 #[derive(Default)]
@@ -42,7 +44,7 @@ impl SettingsPage {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, manpack: &Manpack) {
+    pub fn show(&mut self, ui: &mut Ui, manpack: &Manpack, updates: &Updates) {
         if std::mem::take(&mut self.fresh) {
             (self.inputs, self.outputs) = device::list();
         }
@@ -52,7 +54,13 @@ impl SettingsPage {
             close |= icon_button(ui, icon::ARROW_LEFT, "Back", false).clicked();
             ui.heading("Settings");
         });
-        let tabs = [(Tab::Audio, "Audio"), (Tab::Plugins, "Plugins"), (Tab::Identity, "Identity"), (Tab::Log, "Log")];
+        let tabs = [
+            (Tab::Audio, "Audio"),
+            (Tab::Plugins, "Plugins"),
+            (Tab::Identity, "Identity"),
+            (Tab::Log, "Log"),
+            (Tab::About, "About"),
+        ];
         choice(ui, &mut self.tab, &tabs);
         ui.add_space(2.0);
         egui::ScrollArea::vertical().id_salt(self.tab as u8).auto_shrink(false).show(ui, |ui| match self.tab {
@@ -60,6 +68,7 @@ impl SettingsPage {
             Tab::Plugins => plugins(ui, manpack),
             Tab::Identity => identity(ui, manpack),
             Tab::Log => log(ui, manpack),
+            Tab::About => about(ui, manpack, updates),
         });
         // Escape while choosing a key only ends the choice
         let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
@@ -114,6 +123,7 @@ impl SettingsPage {
             }
         });
         group(ui, "How you sound", |ui| {
+            switch(ui, &mut s.echo_cancellation, "Remove the sound of my speakers");
             switch(ui, &mut s.noise_suppression, "Remove background noise");
             switch(ui, &mut s.auto_gain, "Adjust my volume automatically");
             gain(ui, "Microphone volume", &mut s.mic_gain_db);
@@ -198,18 +208,7 @@ fn plugins(ui: &mut Ui, manpack: &Manpack) {
             let mut on = enabled.contains(&file);
             let title = info.map_or(file.clone(), |i| format!("{} {}", i.name, i.version));
             if switch(ui, &mut on, &title).changed() {
-                manpack.shared.change_settings(|s| {
-                    if on {
-                        s.enabled_plugins.insert(file.clone());
-                    } else {
-                        s.enabled_plugins.remove(&file);
-                    }
-                });
-                if on {
-                    manpack.load_plugin(&path);
-                } else {
-                    manpack.unload_plugin(&path);
-                }
+                manpack.switch_plugin(&path, on);
             }
             match info {
                 Some(info) if !info.author.is_empty() => {
@@ -237,6 +236,32 @@ fn identity(ui: &mut Ui, manpack: &Manpack) {
     group(ui, "Moving to another PC", |ui| {
         ui.label("Copy this file there to stay the same user. Never give it to anyone.");
         copyable(ui, &manpack.shared.profile.folder().join("identity.key").display().to_string(), "Copy file path");
+    });
+}
+
+fn about(ui: &mut Ui, manpack: &Manpack, updates: &Updates) {
+    group(ui, &format!("Manpack {}", env!("CARGO_PKG_VERSION")), |ui| {
+        let (text, can_check) = match updates.state() {
+            State::NotInstalled => ("Updates come only with the installed version.".to_owned(), false),
+            State::Off => ("Not checked for updates.".to_owned(), true),
+            State::Checking => ("Checking for updates...".to_owned(), false),
+            State::Newest => ("This is the newest version.".to_owned(), true),
+            State::Downloading(version) => (format!("Downloading version {version}..."), false),
+            State::Ready(asset) => (format!("Version {} is ready.", asset.Version), false),
+            State::Failed => ("Could not check for updates. The log says why.".to_owned(), true),
+        };
+        ui.label(text);
+        if can_check && ui.button("Check now").clicked() {
+            updates.check_now();
+        }
+        let mut automatic = manpack.shared.with_settings(|s| s.automatic_updates);
+        if switch(ui, &mut automatic, "Download updates automatically").changed() {
+            manpack.shared.change_settings(|s| s.automatic_updates = automatic);
+        }
+    });
+    group(ui, "Licence", |ui| {
+        ui.label("Free software under the Mozilla Public License 2.0.");
+        copyable(ui, "https://github.com/ZsombiiHUN/manpack", "Copy address");
     });
 }
 
