@@ -2,7 +2,7 @@
 
 Self-hosted voice chat with an open plugin API, made for radio mods in games such as Arma 3.
 
-**Status: early development.** Windows 64-bit. The protocol and the plugin API may still change. No radio mod
+**Status: early development.** Windows 10 and 11, Linux and the Steam Deck; macOS is being tried out. The protocol and the plugin API may still change. No radio mod
 supports Manpack in a release yet.
 
 ## Run a server
@@ -39,6 +39,13 @@ enter `example.com`, and the port can be any.
 
 ## Run the app
 
+| Where | How | Radio mods |
+|---|---|---|
+| Windows, 64-bit | the installer | yes |
+| Linux, Steam Deck, with Arma 3 | Manpack for Windows next to the game in Proton, [see below](#next-to-arma-3-on-linux) | yes |
+| Linux, only to talk | the AppImage, on X11 or with XWayland | no |
+| macOS, only to talk | build it; there is no package yet | no: Arma 3 for the Mac cannot load them |
+
 Run the installer, which needs no administrator rights, or build it. The first start helps to set up the microphone and
 the talk key. Then enter a name and paste an invite link or the server's address. In the installed version, a click on
 a `manpack://` link does the same and always asks before it joins. The link holds the address, the password and the
@@ -58,8 +65,26 @@ The installed version looks for updates at every start and every six hours, down
 restart; you can switch that off under Settings, About. It takes only updates signed with the developers' key. The programs themselves have no Windows
 code signature yet, so SmartScreen warns about the installer.
 
-A mod may put its plugin into `%APPDATA%\Manpack\plugins`. Manpack asks before it runs a new one, and loads it again
+A mod may put its plugin into `%APPDATA%\Manpack\plugins`, or `~/.config/Manpack/plugins` on Linux. Manpack asks before it runs a new one, and loads it again
 when the mod replaces the file.
+
+### Next to Arma 3 on Linux
+
+Arma 3 is a Windows program there, and so are its radio mods. They can reach only a voice app in the same Proton
+"prefix". The script `manpack-arma` puts Manpack there. Start the game once with Proton, close it, and then:
+
+    chmod +x manpack-arma
+    ./manpack-arma install Manpack-win-Setup.exe
+
+From then on it is in the menu as "Manpack for Arma 3", and opens clicked invites. Start it before or after the game. It
+uses the Proton that the game was last started with. `manpack-arma uninstall` removes it, `manpack-arma where` shows
+what it found. Steam from Flatpak is not supported yet, and in Proton TRE cannot add the sound of the battlefield to your
+transmissions.
+
+### Keys in the Linux app
+
+Manpack learns about keys from the X server. So the talk key works while the game or Manpack has the focus, also under
+Wayland, but not while another window that uses Wayland directly has it. Joysticks always work.
 
 ## Bots
 
@@ -69,7 +94,8 @@ it without arguments for the list. It works on Linux, too.
 
 ## Build it
 
-Needs Rust, the Visual Studio C++ tools and CMake (it comes with Visual Studio).
+Needs Rust, a C compiler and CMake: on Windows the Visual Studio C++ tools, which bring both, on Debian and Ubuntu
+`build-essential cmake pkg-config libasound2-dev`, on macOS the Xcode command line tools and `cmake`.
 
     cargo build --release
     cargo test
@@ -93,7 +119,7 @@ To try it alone, `cargo run --example bots -- 127.0.0.1 speech.wav 3` adds talki
   it changes.
 - **Audio:** Opus in 10 ms frames, an adaptive jitter buffer, echo cancellation (WebRTC's AEC3), noise suppression, automatic gain and voice activation
   by speech detection.
-- **Plugins:** DLLs that use one C header, `crates/manpack-plugin-api/include/manpack_plugin.h`. They can change the
+- **Plugins:** libraries (`.dll`, `.so`, `.dylib`) that use one C header, `crates/manpack-plugin-api/include/manpack_plugin.h`. They can change the
   microphone, each voice and the final mix, mute players, work the microphone and send each other messages. See
   `examples/tone-plugin`.
 

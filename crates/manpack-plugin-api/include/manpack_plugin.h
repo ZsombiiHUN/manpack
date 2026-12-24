@@ -2,7 +2,7 @@
  *
  * Manpack plugin API, version 1.
  *
- * A plugin is a 64-bit DLL in Manpack's plugin folder that exports manpack_plugin(). Manpack calls it
+ * A plugin is a 64-bit library (.dll, .so or .dylib) in Manpack's plugin folder that exports manpack_plugin(). Manpack calls it
  * once, and then uses the callbacks in the ManpackPlugin it returns. Any callback may be NULL.
  *
  * Threads
