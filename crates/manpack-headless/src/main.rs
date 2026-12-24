@@ -35,7 +35,7 @@ It reads one command per line, answers \"done <command>\" and prints its log as
   play whisper <in.wav>   plays it only to them, wherever they are
   people                  prints \"person <id> <channel> <talking> <name>\" for everybody
   load <plugin> / unload <plugin>
-  state                   prints \"state <own id> <channel> <transmitting> <talking>\"
+  state                   prints \"state <own id> <channel> <transmitting> <talking> <in a game>\"
   quit";
 
 #[derive(Default)]
@@ -301,7 +301,13 @@ fn main() {
                 let (own, channel) =
                     manpack.shared.with_model(|m| (m.own_id, m.clients.get(&m.own_id).map_or(0, |c| c.info.channel)));
                 let (sending, talking) = (controls.transmitting.load(Relaxed), controls.user_talking.load(Relaxed));
-                say(&format!("state {own} {channel} {} {}", u8::from(sending), u8::from(talking)));
+                let in_game = manpack.shared.in_game();
+                say(&format!(
+                    "state {own} {channel} {} {} {}",
+                    u8::from(sending),
+                    u8::from(talking),
+                    u8::from(in_game)
+                ));
             }
             "quit" => break,
             _ => {
