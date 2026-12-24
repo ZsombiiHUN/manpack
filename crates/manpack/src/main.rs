@@ -10,6 +10,8 @@ mod theme;
 mod ui_test;
 mod updates;
 mod widgets;
+#[cfg(windows)]
+mod wine;
 
 use links::Request;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -97,6 +99,8 @@ fn open_window(
                 Box::new(|cc| {
                     let (manpack, requests) = waiting.take().ok_or("The window was already open")?;
                     theme::color_title_bar(cc);
+                    #[cfg(windows)]
+                    wine::guard_window(cc);
                     Ok(Box::new(app::App::new(&cc.egui_ctx, manpack, connect_to, requests)))
                 }),
             )

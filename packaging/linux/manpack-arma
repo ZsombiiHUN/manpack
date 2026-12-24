@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# Runs the Windows version of Manpack next to Arma 3 in Proton, on Linux and the Steam Deck.
+#
+# Radio mods are Windows programs there, and talk to their voice app through Windows itself. So the voice app must live
+# in the same Proton prefix as the game, and run with the same Proton.
+set -euo pipefail
+
+readonly GAME=107410
+readonly LAUNCHER="${XDG_DATA_HOME:-$HOME/.local/share}/applications/manpack-arma.desktop"
+readonly PROGRAM="${XDG_DATA_HOME:-$HOME/.local/share}/manpack-arma/manpack-arma"
+
+usage() {
+    cat <<END
+Usage: manpack-arma install <Manpack-win-Setup.exe>   puts Manpack into Arma 3's Proton prefix and into the menu
+       manpack-arma [run]                             starts it, before or after the game
+       manpack-arma open <manpack:// link>            asks whether to join that server
+       manpack-arma uninstall                         removes it; your settings stay
+       manpack-arma where                             shows which prefix and which Proton it uses
+
+If Steam is somewhere unusual, set MANPACK_STEAM to the folder that contains "steamapps".
+END
+}
+
+fail() {
+    echo "manpack-arma: $*" >&2
+    # Started from the menu, nobody sees a terminal
+    if [[ ! -t 2 ]] && command -v notify-send >/dev/null; then
+        notify-send "Manpack" "$*" || true
+    fi
+    exit 1
+}
+
+# Every folder with games: Steam's own, and those that its list of libraries names
+libraries() {
+    local steam
+    for steam in "${MANPACK_STEAM:-}" "$HOME/.local/share/Steam" "$HOME/.steam/steam" "$HOME/.steam/root"; do
+        [[ -n $steam && -d $steam/steamapps ]] || continue
+        echo "$steam"
+        [[ -f $steam/steamapps/libraryfolders.vdf ]] &&
+            sed -n 's/^[[:space:]]*"path"[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' "$steam/steamapps/libraryfolders.vdf"
+    done
+    return 0
+}
+
+find_game() {
+    local library steam
+    data=
+    while IFS= read -r library; do
+        if [[ -d $library/steamapps/compatdata/$GAME/pfx ]]; then
+            data=$library/steamapps/compatdata/$GAME
+            break
+        fi
+    done < <(libraries)
+    if [[ -z $data ]]; then
+        if [[ -d $HOME/.var/app/com.valvesoftware.Steam ]]; then
+            fail "Steam from Flatpak is not supported yet."
+        fi
+        fail "Cannot find Arma 3's Proton prefix. Start the game once with Proton, then try again."
+    fi
+    # Proton notes here which one of it was used last; its second line is a folder inside that Proton
+    [[ -f $data/config_info ]] || fail "Arma 3 has not been started with Proton yet. Start it once, then try again."
+    proton=$(sed -n 2p "$data/config_info")
+    proton=${proton%/share/fonts*}
+    proton=${proton%/*}
+    [[ -x $proton/proton ]] || fail "The Proton that Arma 3 used last is gone ($proton). Start the game once, then try again."
+
+    client=
+    for steam in "${MANPACK_STEAM:-}" "$HOME/.local/share/Steam" "$HOME/.steam/steam" "$HOME/.steam/root"; do
+        if [[ -n $steam && -d $steam/steamapps ]]; then
+            client=$steam
+            break
+        fi
+    done
+    folder=$data/pfx/drive_c/users/steamuser/AppData/Local/Manpack
+    app=$folder/current/manpack.exe
+}
+
+in_proton() {
+    # Not "run": that starts a stand-in for Steam first, which can hang and is of no use here
+    STEAM_COMPAT_DATA_PATH=$data STEAM_COMPAT_CLIENT_INSTALL_PATH=$client SteamAppId=$GAME SteamGameId=$GAME \
+        "$proton/proton" runinprefix "$@"
+}
+
+need_app() {
+    [[ -f $app ]] || fail "Manpack is not installed yet: manpack-arma install <Manpack-win-Setup.exe>"
+}
+
+add_to_menu() {
+    mkdir -p "$(dirname "$LAUNCHER")" "$(dirname "$PROGRAM")"
+    if [[ ! $0 -ef $PROGRAM ]]; then
+        install -m 755 "$0" "$PROGRAM"
+    fi
+    # Quoted as the desktop entry specification wants it
+    local quoted
+    quoted=$(printf '%s' "$PROGRAM" | sed 's/[\\"`$]/\\\\&/g; s/%/%%/g')
+    cat >"$LAUNCHER" <<END
+[Desktop Entry]
+Type=Application
+Name=Manpack for Arma 3
+Comment=Voice chat for radio mods, next to Arma 3 in Proton
+Exec="$quoted" open %u
+Icon=audio-input-microphone
+Categories=Network;Game;
+MimeType=x-scheme-handler/manpack;
+Terminal=false
+END
+    if command -v update-desktop-database >/dev/null; then
+        update-desktop-database -q "$(dirname "$LAUNCHER")" || true
+    fi
+    if command -v xdg-mime >/dev/null; then
+        xdg-mime default "$(basename "$LAUNCHER")" x-scheme-handler/manpack || true
+    fi
+}
+
+case "${1:-run}" in
+install)
+    [[ $# -eq 2 ]] || { usage >&2; exit 2; }
+    [[ -f $2 ]] || fail "There is no file $2"
+    setup=$(realpath -- "$2")
+    find_game
+    in_proton "$setup" --silent
+    [[ -f $app ]] || fail "The installer did not work. Is the game still starting? Close it and try again."
+    add_to_menu
+    echo "Manpack is installed. Start it from the menu, or with: \"$PROGRAM\""
+    ;;
+run)
+    find_game
+    need_app
+    in_proton "$app"
+    ;;
+open)
+    find_game
+    need_app
+    # The menu gives no link. Manpack itself checks the link, which any web page may have made.
+    if [[ -n ${2:-} ]]; then
+        in_proton "$app" --invite "$2"
+    else
+        in_proton "$app"
+    fi
+    ;;
+uninstall)
+    find_game
+    if [[ -f $folder/Update.exe ]]; then
+        in_proton "$folder/Update.exe" --silent uninstall
+    fi
+    rm -f -- "$LAUNCHER" "$PROGRAM"
+    echo "Manpack is gone. Your settings are still in $data/pfx/drive_c/users/steamuser/AppData/Roaming/Manpack"
+    ;;
+where)
+    find_game
+    echo "Prefix: $data"
+    echo "Proton: $proton"
+    [[ -f $app ]] && echo "Manpack: $app" || echo "Manpack: not installed"
+    ;;
+*)
+    usage >&2
+    exit 2
+    ;;
+esac
