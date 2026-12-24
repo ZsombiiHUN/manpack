@@ -9,7 +9,7 @@ static volatile long mic_blocks, voice_blocks, mix_blocks;
 #define SAY(...) do { char line_[512]; snprintf(line_, sizeof line_, __VA_ARGS__); h->log(h, MANPACK_LOG_INFO, line_); } while (0)
 
 static int32_t MANPACK_CALL init(void) {
-    char folder[512];
+    char folder[400];
     SAY("sizes %zu %zu", sizeof(ManpackHost), sizeof(ManpackPlugin));
     SAY("folder %zu %s", h->get_data_folder(h, folder, sizeof folder) == strlen(folder) + 1 ? (size_t)1 : (size_t)0, folder);
     SAY("own data %d", h->set_own_data(h, "hello from probe"));

@@ -243,7 +243,7 @@ impl Manpack {
             .into_iter()
             .flatten()
             .filter_map(|entry| Some(entry.ok()?.path()))
-            .filter(|path| path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dll")))
+            .filter(|path| path.extension().is_some_and(|e| e.eq_ignore_ascii_case(std::env::consts::DLL_EXTENSION)))
             .collect();
         files.sort();
         files

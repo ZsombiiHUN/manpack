@@ -1,6 +1,7 @@
 //! Keys that work while the game has the focus: from the keyboard, the mouse, joysticks and other controllers. Reads
 //! states only; it sees no typed text and installs no hook.
 
+mod keys;
 mod pads;
 
 use crate::plugin::Task;
@@ -12,10 +13,6 @@ use std::fmt;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
-#[cfg(windows)]
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyNameTextW, GetLastInputInfo, LASTINPUTINFO, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW,
-};
 
 const POLL: Duration = Duration::from_millis(5);
 /// Polls per second
@@ -65,7 +62,7 @@ impl TryFrom<String> for Input {
 impl fmt::Display for Input {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Key(key) => f.write_str(&key_name(*key)),
+            Self::Key(key) => f.write_str(&keys::name(*key)),
             Self::Pad { device, button } => write!(f, "{} {}", pads::device_name(*device), pads::button_name(*button)),
         }
     }
@@ -226,6 +223,7 @@ pub(crate) fn run(shared: &Shared, quit: &AtomicBool) {
     if pads.is_none() {
         shared.log("Joysticks and other controllers cannot be read");
     }
+    let mut keys = keys::Keys::open().map_err(|e| shared.notify(format!("Keys work only on controllers: {e}"))).ok();
     let mut watcher = Watcher::default();
     let mut active_at = Instant::now();
     for round in 0u32.. {
@@ -235,16 +233,20 @@ pub(crate) fn run(shared: &Shared, quit: &AtomicBool) {
         if pads.as_mut().is_some_and(|pads| pads.read(round % SECOND == 0)) {
             active_at = Instant::now();
         }
+        if let Some(keys) = &mut keys {
+            keys.read();
+        }
         let on_pad = |device, button| pads.as_ref().is_some_and(|p| p.is_down(device, button));
         let down = |input: Input| match input {
-            Input::Key(key) => is_down(key),
+            Input::Key(key) => keys.as_ref().is_some_and(|k| k.is_down(key)),
             Input::Pad { device, button } => on_pad(device, button),
         };
         let choosing = {
             let mut capture = lock(&shared.chooser.0);
             if matches!(*capture, Capture::Waiting(_)) {
                 let on_pads = pads.iter().flat_map(pads::Pads::pressed);
-                capture.look(pressed_keys().chain(on_pads).collect());
+                let on_keys = keys.iter().flat_map(keys::Keys::pressed).map(Input::Key);
+                capture.look(on_keys.chain(on_pads).collect());
                 shared.repaint();
             }
             *capture != Capture::Off
@@ -259,7 +261,7 @@ pub(crate) fn run(shared: &Shared, quit: &AtomicBool) {
         if round % SECOND == 0 {
             shared.save_settings();
             let _ = shared.plugin_tasks.send(Task::CheckFiles);
-            if untouched_for() < Duration::from_secs(2)
+            if keys.as_ref().is_none_or(|k| k.untouched_for() < Duration::from_secs(2))
                 || shared.controls.transmitting.load(Relaxed)
                 || shared.in_game()
             {
@@ -296,66 +298,6 @@ fn perform(shared: &Shared, action: Action) {
             });
         }
     }
-}
-
-/// How long nobody has used the mouse or the keyboard
-#[cfg(windows)]
-fn untouched_for() -> Duration {
-    use windows_sys::Win32::System::SystemInformation::GetTickCount;
-    let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
-    // SAFETY: a struct of the size it says
-    let known = unsafe { GetLastInputInfo(&raw mut last) } != 0;
-    // SAFETY: always works. It starts over after 49 days, and so does the time in the struct.
-    let now = unsafe { GetTickCount() };
-    if known { Duration::from_millis(now.wrapping_sub(last.dwTime).into()) } else { Duration::ZERO }
-}
-
-#[cfg(not(windows))]
-fn untouched_for() -> Duration {
-    Duration::ZERO
-}
-
-#[cfg(windows)]
-fn is_down(key: u16) -> bool {
-    // SAFETY: takes any integer
-    key != 0 && unsafe { GetAsyncKeyState(key.into()) } < 0
-}
-
-#[cfg(not(windows))]
-fn is_down(_: u16) -> bool {
-    false
-}
-
-/// All but the left and right mouse buttons and Escape, which the window needs.
-fn pressed_keys() -> impl Iterator<Item = Input> {
-    // Left and right Shift, Ctrl and Alt have codes of their own; without the general ones. Modifiers come first,
-    // because that is how people write combinations.
-    let codes = (0xA0..=0xA5).chain((0x04..=0xFE).filter(|k| !matches!(k, 0x07 | 0x10..=0x12 | 0x1B | 0xA0..=0xA5)));
-    codes.filter(|key| is_down(*key)).map(Input::Key)
-}
-
-#[cfg(windows)]
-fn key_name(key: u16) -> String {
-    match key {
-        0x04 => return "Middle mouse button".into(),
-        0x05 => return "Mouse button 4".into(),
-        0x06 => return "Mouse button 5".into(),
-        _ => {}
-    }
-    // SAFETY: the buffer's true length is passed
-    let text = unsafe {
-        let scan = MapVirtualKeyW(key.into(), MAPVK_VK_TO_VSC_EX);
-        let extended = (scan & 0xE000 != 0) || matches!(key, 0x21..=0x28 | 0x2D | 0x2E);
-        let mut buffer = [0u16; 64];
-        let length = GetKeyNameTextW(((scan & 0xFF) << 16 | u32::from(extended) << 24) as i32, buffer.as_mut_ptr(), 64);
-        String::from_utf16_lossy(&buffer[..length.max(0) as usize])
-    };
-    if text.is_empty() { format!("Key {key}") } else { text }
-}
-
-#[cfg(not(windows))]
-fn key_name(key: u16) -> String {
-    format!("Key {key}")
 }
 
 #[cfg(test)]

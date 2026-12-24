@@ -18,6 +18,10 @@ tokio.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The version that eframe uses
+winit = { version = "0.30", default-features = false, features = ["x11"] }
+
 [dev-dependencies]
 manpack-server = { path = "../manpack-server" }
 egui_kittest = { version = "0.38", features = ["wgpu", "snapshot"] }

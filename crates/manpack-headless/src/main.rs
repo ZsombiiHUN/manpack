@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 const HELP: &str = "Manpack without a window, for bots and tests
 
-Usage: manpack-headless <server or invite link> <profile folder> [plugin.dll]
+Usage: manpack-headless <server or invite link> <profile folder> [plugin]
 
 The folder holds this bot's identity and settings, and gives it its name. The server's
 password comes from the invite link or from the variable MANPACK_PASSWORD.

@@ -473,28 +473,29 @@ fn loss_and_jitter_at_the_listener() {
 fn plugin_written_in_c() {
     let build = TempFolder::new();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let target = "x86_64-pc-windows-msvc";
+    let target = env!("MANPACK_TARGET");
+    let library = |name: &str| format!("{name}.{}", std::env::consts::DLL_EXTENSION);
     let compile = |source: PathBuf, name: &str| {
         let mut command =
             cc::Build::new().target(target).host(target).opt_level(1).cargo_metadata(false).get_compiler().to_command();
-        let output = command
-            .current_dir(&build.0)
-            .args(["/LD", "/W4", "/WX", "/I"])
-            .arg(root.join("../manpack-plugin-api/include"))
-            .arg(source)
-            .arg(format!("/Fe:{name}"))
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
-        build.0.join(name)
+        command.current_dir(&build.0).arg(source).arg("-I").arg(root.join("../manpack-plugin-api/include"));
+        if cfg!(windows) {
+            command.args(["/LD", "/W4", "/WX"]).arg(format!("/Fe:{}", library(name)));
+        } else {
+            command.args(["-shared", "-fPIC", "-Wall", "-Wextra", "-Werror", "-o", &library(name), "-lm"]);
+        }
+        let output = command.output().unwrap();
+        let said = [output.stdout, output.stderr].concat();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&said));
+        build.0.join(library(name))
     };
-    let probe = compile(root.join("tests/plugin/probe.c"), "probe.dll");
-    let tone = compile(root.join("../../examples/tone-plugin/tone_plugin.c"), "tone.dll");
+    let probe = compile(root.join("tests/plugin/probe.c"), "probe");
+    let tone = compile(root.join("../../examples/tone-plugin/tone_plugin.c"), "tone");
 
     let server = TestServer::new();
     let (a, b) = (Peer::new("Ann"), Peer::new("Bob"));
-    // Different files, so that Windows keeps two separate copies in this process
-    for (peer, name) in [(&a, "probe-a.dll"), (&b, "probe-b.dll")] {
+    // Different files, so that the system keeps two separate copies in this process
+    for (peer, name) in [(&a, library("probe-a")), (&b, library("probe-b"))] {
         let path = peer.manpack.shared.profile.plugins().join(name);
         std::fs::copy(&probe, &path).unwrap();
         assert_eq!(peer.manpack.plugin_files(), std::slice::from_ref(&path));
@@ -564,7 +565,7 @@ fn plugin_written_in_c() {
     // The example compiles and loads, and nonsense is refused
     a.manpack.load_plugin(&tone);
     saw(&a, "tone plugin ready");
-    let broken = build.0.join("broken.dll");
+    let broken = build.0.join(library("broken"));
     std::fs::write(&broken, "not a DLL").unwrap();
     a.manpack.load_plugin(&broken);
     saw(&a, "Could not load");
