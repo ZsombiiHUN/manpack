@@ -1,8 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod server_page;
 mod settings_page;
+mod talk_window;
 mod theme;
+#[cfg(test)]
+mod ui_test;
 mod updates;
 mod widgets;
 
@@ -61,7 +65,8 @@ fn open_window(manpack: Manpack, connect_to: Option<&str>) -> Result<(), manpack
                 options,
                 Box::new(|cc| {
                     let manpack = waiting.take().ok_or("The window was already open")?;
-                    Ok(Box::new(app::App::new(cc, manpack, connect_to)))
+                    theme::color_title_bar(cc);
+                    Ok(Box::new(app::App::new(&cc.egui_ctx, manpack, connect_to)))
                 }),
             )
         }));

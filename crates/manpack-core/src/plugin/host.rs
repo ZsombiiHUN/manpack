@@ -39,6 +39,7 @@ pub(super) fn host(context: *mut c_void) -> ManpackHost {
         set_mic_open,
         get_local_int,
         play_sound,
+        set_in_game,
     }
 }
 
@@ -121,9 +122,9 @@ unsafe extern "C" fn get_client_int(host: H, client: u32, field: i32) -> i32 {
         let Some(c) = m.clients.get(&client) else { return -1 };
         match field {
             api::CLIENT_CHANNEL => c.info.channel as i32,
-            api::CLIENT_TALKING => i32::from(c.talking),
-            api::CLIENT_MIC_MUTED => i32::from(c.info.mic_muted),
-            api::CLIENT_DEAFENED => i32::from(c.info.deafened),
+            api::CLIENT_TALKING => i32::from(c.talking && !c.whispering),
+            api::CLIENT_MIC_MUTED => i32::from(c.info.status.mic_muted),
+            api::CLIENT_DEAFENED => i32::from(c.info.status.deafened),
             _ => -1,
         }
     })
@@ -150,7 +151,7 @@ unsafe extern "C" fn get_client_string(
 unsafe extern "C" fn get_server_string(host: H, field: i32, buffer: *mut c_char, capacity: usize) -> usize {
     let text = unsafe { context(host) }.0.with_model(|m| match field {
         _ if m.own_id == 0 => None,
-        api::SERVER_NAME => Some(m.server_name.clone()),
+        api::SERVER_NAME => Some(m.server.name.clone()),
         api::SERVER_UID => Some(m.server_uid.clone()),
         _ => None,
     });
@@ -244,6 +245,11 @@ unsafe extern "C" fn set_mic_blocked(host: H, blocked: i32) {
 unsafe extern "C" fn set_mic_open(host: H, open: i32) {
     let (shared, plugin) = unsafe { context(host) };
     shared.with_wishes(&plugin, |w| w.mic_open = open != 0);
+}
+
+unsafe extern "C" fn set_in_game(host: H, in_game: i32) {
+    let (shared, plugin) = unsafe { context(host) };
+    shared.with_wishes(&plugin, |w| w.in_game = in_game != 0);
 }
 
 unsafe extern "C" fn get_local_int(host: H, field: i32) -> i32 {

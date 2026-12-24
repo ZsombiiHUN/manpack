@@ -1,6 +1,7 @@
 //! The Manpack client without its window.
 
 mod crypto;
+pub mod cue;
 pub mod device;
 pub mod dsp;
 pub mod echo;
@@ -12,13 +13,14 @@ pub mod plugin;
 mod secret;
 pub mod settings;
 mod shared;
+pub mod whisper;
 
 pub use manpack_proto as proto;
 pub use net::parse_address;
 pub use shared::*;
 
 use engine::Engine;
-use manpack_proto::{ChannelId, ClientId, ClientMessage, Identity, Invite};
+use manpack_proto::{ChannelId, ChannelInfo, ClientId, ClientMessage, Identity, Invite, RoleId, RoleInfo, ServerInfo};
 use plugin::{PluginInfo, Plugins, Task};
 use settings::{Bookmark, Profile};
 use std::net::IpAddr;
@@ -61,18 +63,7 @@ impl Manpack {
             .push(std::thread::Builder::new().name("audio".into()).spawn(move || device::run(&shared, engine, &quit))?);
         let (shared, quit) = (manpack.shared.clone(), manpack.quit.clone());
         manpack.threads.push(std::thread::Builder::new().name("hotkey".into()).spawn(move || {
-            for round in 0u32.. {
-                if quit.load(Relaxed) {
-                    break;
-                }
-                let down = hotkey::is_down(shared.with_settings(|s| s.push_to_talk_key));
-                shared.controls.push_to_talk.store(down, Relaxed);
-                if round % 200 == 0 {
-                    shared.save_settings();
-                    let _ = shared.plugin_tasks.send(Task::CheckFiles);
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            hotkey::run(&shared, &quit);
         })?);
         for path in manpack.plugin_files() {
             if manpack.shared.settings().enabled_plugins.contains(&file_name(&path)) {
@@ -164,12 +155,28 @@ impl Manpack {
         self.shared.create_channel(parent, name, password);
     }
 
-    /// For admins: kicks somebody, or bans them.
-    pub fn remove_client(&self, client: ClientId, ban: bool) {
-        self.shared.send(ClientMessage::Remove { client, ban });
+    // ------------------------------------------------------------ for people with rights; the server refuses the others
+
+    pub fn move_clients(&self, clients: Vec<ClientId>, channel: ChannelId) {
+        self.shared.send(ClientMessage::Move { clients, channel });
     }
 
-    /// For admins: asks for the list, which arrives in the model.
+    /// Mutes somebody for everyone.
+    pub fn silence(&self, client: ClientId, silenced: bool) {
+        self.shared.send(ClientMessage::Silence { client, silenced });
+    }
+
+    pub fn kick(&self, client: ClientId, reason: &str) {
+        self.shared.send(ClientMessage::Kick { client, reason: reason.to_owned() });
+    }
+
+    /// Without a time, for good
+    pub fn ban(&self, client: ClientId, reason: &str, time: Option<Duration>) {
+        let seconds = time.map(|t| t.as_secs());
+        self.shared.send(ClientMessage::Ban { client, reason: reason.to_owned(), seconds });
+    }
+
+    /// The list arrives in the model.
     pub fn list_bans(&self) {
         self.shared.send(ClientMessage::ListBans);
     }
@@ -178,14 +185,48 @@ impl Manpack {
         self.shared.send(ClientMessage::Unban(uid.to_owned()));
     }
 
+    /// Changes a permanent channel, or makes one if the ID is 0.
+    pub fn edit_channel(&self, info: ChannelInfo, password: PasswordChange) {
+        self.shared.change_with_password(password, |password| ClientMessage::EditChannel { info, password });
+    }
+
+    pub fn remove_channel(&self, channel: ChannelId) {
+        self.shared.send(ClientMessage::RemoveChannel(channel));
+    }
+
+    pub fn shift_channel(&self, channel: ChannelId, up: bool) {
+        self.shared.send(ClientMessage::ShiftChannel { channel, up });
+    }
+
+    pub fn edit_server(&self, info: ServerInfo, password: PasswordChange) {
+        self.shared.change_with_password(password, |password| ClientMessage::EditServer { info, password });
+    }
+
+    pub fn edit_roles(&self, roles: Vec<RoleInfo>) {
+        self.shared.send(ClientMessage::EditRoles(roles));
+    }
+
+    /// The list arrives in the model.
+    pub fn list_people(&self) {
+        self.shared.send(ClientMessage::ListPeople);
+    }
+
+    pub fn set_role(&self, uid: &str, role: RoleId) {
+        self.shared.send(ClientMessage::SetRole { uid: uid.to_owned(), role });
+    }
+
+    pub fn use_admin_key(&self, key: &str) {
+        self.shared.send(ClientMessage::UseAdminKey(key.trim().to_owned()));
+    }
+
+    // ------------------------------------------------------------ microphone and sound
+
     pub fn set_mic_muted(&self, muted: bool) {
-        self.shared.controls.mic_muted.store(muted, Relaxed);
-        self.shared.send_status();
+        self.shared.set_mic_muted(muted);
     }
 
     pub fn set_deafened(&self, deafened: bool) {
-        self.shared.controls.deafened.store(deafened, Relaxed);
-        self.shared.send_status();
+        self.shared.set_deafened(deafened);
     }
 
     // ------------------------------------------------------------ plugins

@@ -1,6 +1,7 @@
 //! The connection to a server: login, reconnecting, and applying what the server says to the model.
 
 use crate::crypto::VoiceCrypto;
+use crate::cue::Cue;
 use crate::plugin::Task;
 use crate::shared::{AudioEvent, Client, Connection, Link, Shared};
 use manpack_proto::*;
@@ -10,6 +11,8 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 const CONNECT_TIME: Duration = Duration::from_secs(8);
+/// Before finding out anew who hears our whispers
+const WHISPER_PAUSE: Duration = Duration::from_millis(50);
 
 enum Failure {
     /// Trying again later may help
@@ -58,6 +61,7 @@ pub async fn run(shared: Arc<Shared>, identity: Arc<Identity>, address: String, 
         if went_online {
             was_online = true;
             wait = 1;
+            shared.cue(Cue::Lost);
             clear(&shared);
         }
         let reason = match result {
@@ -190,7 +194,7 @@ async fn login(
             .map_err(temporary)?;
     answer.tidy();
     match answer {
-        ServerMessage::Welcome { you, server_name, may_create_channels, channels, clients } => {
+        ServerMessage::Welcome { you, server, channels, clients } => {
             let (sender, mut queue) = mpsc::unbounded_channel();
             // Queue our state before anyone else can send, so that it comes first
             let link = Link {
@@ -205,18 +209,19 @@ async fn login(
             for (plugin, value) in shared.published_data() {
                 shared.send(ClientMessage::SetData { plugin, value });
             }
-            shared.log(format!("Connected to {server_name}"));
+            shared.log(format!("Connected to {}", server.name));
             clients.iter().filter(|info| info.id != you).for_each(|info| crypto.add(shared, info));
             shared.change_model(|m| {
                 m.connection = Connection::Online;
-                m.may_create_channels = may_create_channels;
                 m.own_id = you;
-                m.server_name = server_name;
+                m.server = server;
                 m.server_uid = fingerprint;
                 m.channels = channels;
-                m.clients = clients.into_iter().map(|info| (info.id, Client { info, talking: false })).collect();
+                m.clients = clients.into_iter().map(|info| (info.id, Client::from(info))).collect();
             });
+            shared.tell_mutes();
             let _ = shared.audio.send(AudioEvent::Reset);
+            shared.cue(Cue::Connected);
             let _ = shared.plugin_tasks.send(Task::Connected(you));
             tokio::spawn(async move {
                 while let Some(message) = queue.recv().await {
@@ -264,10 +269,21 @@ async fn online(
             }
         }
     };
+    let whispers = async {
+        loop {
+            for (stream, listeners) in shared.whisper_listeners() {
+                crypto.whisper_to(shared, stream, listeners).await;
+            }
+            shared.whispers_changed.notified().await;
+            // Changes often come in groups
+            tokio::time::sleep(WHISPER_PAUSE).await;
+        }
+    };
     let reason = tokio::select! {
         reason = control => reason,
         reason = voice => reason,
         () = crypto.renew_after_leaving(shared) => String::new(),
+        () = whispers => String::new(),
     };
     match connection.close_reason() {
         Some(quinn::ConnectionError::ApplicationClosed(close)) => {
@@ -291,14 +307,23 @@ async fn apply(shared: &Shared, crypto: &VoiceCrypto, message: ServerMessage) {
     let own_channel = || shared.with_model(|m| m.own_channel().map(|c| c.id));
     let task = match message {
         ServerMessage::Rejected(_) | ServerMessage::Welcome { .. } => None,
+        ServerMessage::Server(info) => {
+            shared.change_model(|m| m.server = info);
+            None
+        }
+        ServerMessage::People(people) => {
+            shared.change_model(|m| m.people = people);
+            None
+        }
         ServerMessage::Bans(bans) => {
             shared.change_model(|m| m.bans = bans);
             None
         }
         ServerMessage::ChannelAdded(info) => {
             shared.change_model(|m| {
-                m.channels.retain(|c| c.id != info.id);
-                if m.channels.len() < MAX_CHANNELS {
+                if let Some(known) = m.channels.iter_mut().find(|c| c.id == info.id) {
+                    *known = info;
+                } else if m.channels.len() < MAX_CHANNELS {
                     m.channels.push(info);
                 }
             });
@@ -308,24 +333,30 @@ async fn apply(shared: &Shared, crypto: &VoiceCrypto, message: ServerMessage) {
             shared.change_model(|m| m.channels.retain(|c| c.id != channel));
             None
         }
-        ServerMessage::VoiceSecret { from, secret } => {
-            crypto.accept(shared, from, &secret);
+        ServerMessage::VoiceSecret { from, stream, secret } => {
+            crypto.accept(shared, from, stream, &secret);
             None
         }
         ServerMessage::ClientJoined(info) => {
             let (id, channel) = (info.id, info.channel);
             crypto.add(shared, &info);
-            shared.change_model(|m| m.clients.insert(id, Client { info, talking: false }));
+            shared.change_model(|m| m.clients.insert(id, Client::from(info)));
+            shared.tell_mutes();
             if own_channel() == Some(channel) {
+                shared.cue(Cue::Joined);
                 crypto.welcome(shared, id).await;
             }
             Some(Task::Joined(id))
         }
         ServerMessage::ClientLeft { client } => {
+            let left = shared.change_model(|m| m.clients.remove(&client));
             shared.forget_client(client);
             let _ = shared.audio.send(AudioEvent::Left(client));
-            let left = shared.change_model(|m| m.clients.remove(&client));
-            crypto.remove(client, left.as_ref().is_some_and(|c| own_channel() == Some(c.info.channel)));
+            let was_here = left.as_ref().is_some_and(|c| own_channel() == Some(c.info.channel));
+            crypto.remove(client, was_here);
+            if was_here {
+                shared.cue(Cue::Left);
+            }
             left.map(|_| Task::Left(client))
         }
         ServerMessage::ClientMoved { client, channel } => {
@@ -335,17 +366,27 @@ async fn apply(shared: &Shared, crypto: &VoiceCrypto, message: ServerMessage) {
             if client == shared.with_model(|m| m.own_id) {
                 crypto.enter(shared, &shared.with_model(super::shared::Model::others_in_own_channel)).await;
             } else if here == Some(channel) {
+                shared.cue(Cue::Joined);
                 crypto.welcome(shared, client).await;
             } else if here == from {
+                shared.cue(Cue::Left);
                 crypto.left_channel();
             }
             from.map(|from| Task::Moved(client, from, channel))
         }
-        ServerMessage::ClientStatus { client, mic_muted, deafened } => {
+        ServerMessage::ClientStatus { client, status, silenced } => {
             shared.change_model(|m| {
                 if let Some(c) = m.clients.get_mut(&client) {
-                    c.info.mic_muted = mic_muted;
-                    c.info.deafened = deafened;
+                    c.info.status = status;
+                    c.info.silenced = silenced;
+                }
+            });
+            None
+        }
+        ServerMessage::ClientRole { client, role } => {
+            shared.change_model(|m| {
+                if let Some(c) = m.clients.get_mut(&client) {
+                    c.info.role = role;
                 }
             });
             None

@@ -172,6 +172,50 @@ pub fn choice<T: PartialEq + Copy>(ui: &mut Ui, chosen: &mut T, options: &[(T, &
     });
 }
 
+/// A labelled field in a dialog. True when the user pressed Enter in it.
+pub fn question(ui: &mut Ui, label: &str, value: &mut String, secret: bool, first: bool) -> bool {
+    let label = ui.label(theme::dim(label));
+    ui.add_space(-4.0);
+    let field = ui.add(field(value, secret)).labelled_by(label.id);
+    let nothing_focused = ui.memory(|m| m.focused().is_none());
+    let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    if first && nothing_focused && !entered {
+        field.request_focus();
+    }
+    entered
+}
+
+pub fn field(value: &mut String, secret: bool) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(value).password(secret).margin(egui::vec2(10.0, 9.0)).desired_width(f32::INFINITY)
+}
+
+/// For the pictures in [`manpack_core::proto::ROLE_ICONS`]
+pub fn role_icon(number: u8) -> &'static str {
+    use egui_phosphor::fill as icon;
+    let icons = [
+        "",
+        icon::STAR,
+        icon::SHIELD,
+        icon::CROWN,
+        icon::MEDAL,
+        icon::FLAG,
+        icon::WRENCH,
+        icon::HEADSET,
+        icon::AIRPLANE_TILT,
+        icon::FIRST_AID,
+        icon::JEEP,
+        icon::ROBOT,
+    ];
+    icons.get(usize::from(number)).copied().unwrap_or_default()
+}
+
+pub fn role_label(role: &manpack_core::proto::RoleInfo) -> String {
+    match role_icon(role.icon) {
+        "" => role.name.clone(),
+        icon => format!("{icon}  {}", role.name),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

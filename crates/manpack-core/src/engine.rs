@@ -1,6 +1,7 @@
 //! Everything between the devices and the network, in 10 ms steps. Knows neither, so tests can drive it.
 
-use crate::dsp::{Limiter, MicChain, to_f32, to_i16};
+use crate::cue::Cue;
+use crate::dsp::{Limiter, MicChain, rms, to_f32, to_i16};
 use crate::echo::EchoCancel;
 use crate::jitter::{JitterBuffer, Pull, Stats};
 use crate::plugin::Plugins;
@@ -13,12 +14,23 @@ use std::sync::{Arc, mpsc};
 
 /// How long voice activation keeps sending after the last speech, in frames.
 const HANGOVER: u32 = 35;
+/// About -45 dB: an open microphone in a quiet room does not silence the others.
+const AUDIBLE: f32 = 0.0056;
+const AUDIBLE_FOR: u32 = 40;
+/// 12 dB quieter
+const DUCKED: f32 = 0.25;
+/// Per block; from one end to the other in 100 ms
+const DUCK_STEP: f32 = 0.075;
 
 struct Remote {
     jitter: JitterBuffer,
     decoder: opus::Decoder,
     /// What everybody else was told
     talking: bool,
+    /// What they say is for us and not for the channel
+    whisper: bool,
+    /// Blocks for which they still count as heard, after a pause for breath
+    audible: u32,
 }
 
 pub struct Engine {
@@ -33,13 +45,19 @@ pub struct Engine {
     sequence: u32,
     /// The last block was sent
     sending: bool,
+    /// Where to: 0 for the channel, or a whisper
+    stream: u8,
+    /// How many more blocks to send without speech, or without the key
     hangover: u32,
     remotes: HashMap<ClientId, Remote>,
     sounds: Vec<(Vec<f32>, usize)>,
+    cues: Vec<(Vec<f32>, usize)>,
     monitor: Vec<f32>,
     limiter: Limiter,
     mix: Vec<f32>,
     mix16: Vec<i16>,
+    /// Gain of the others while somebody with priority talks
+    duck: f32,
 }
 
 impl Engine {
@@ -63,33 +81,47 @@ impl Engine {
             bitrate: 0,
             sequence: 0,
             sending: false,
+            stream: 0,
             hangover: 0,
             remotes: HashMap::new(),
             sounds: Vec::new(),
+            cues: Vec::new(),
             monitor: Vec::new(),
             limiter: Limiter::default(),
             mix: Vec::new(),
             mix16: Vec::new(),
+            duck: 1.0,
         })
     }
 
-    fn wants_to_send(&mut self, view: &AudioView, speech: f32) -> bool {
+    /// Whether to send this block, and in which stream.
+    fn wants_to_send(&mut self, view: &AudioView, speech: f32) -> (bool, u8) {
         let controls = &self.shared.controls;
-        let gate = match view.mic_mode {
-            MicMode::AlwaysOn => true,
-            MicMode::PushToTalk => controls.push_to_talk.load(Relaxed),
-            MicMode::VoiceActivation => {
-                if speech >= view.voice_threshold {
-                    self.hangover = HANGOVER;
-                } else {
-                    self.hangover = self.hangover.saturating_sub(1);
-                }
-                self.hangover > 0
-            }
-        };
         let allowed = !view.mic_blocked && view.online && !controls.mic_muted.load(Relaxed);
+        let key = controls.push_to_talk.load(Relaxed);
+        let whisper = controls.whisper.load(Relaxed);
+        if whisper > 0 {
+            // At least one more block, which ends the whisper
+            self.hangover = view.release_blocks.max(1);
+        } else if self.stream > 0 && self.hangover > 0 && !key {
+            self.hangover -= 1;
+        } else if self.stream > 0 {
+            self.hangover = 0;
+        }
+        if whisper > 0 || (self.stream > 0 && self.hangover > 0) {
+            controls.user_talking.store(false, Relaxed);
+            return (allowed, if whisper > 0 { whisper } else { self.stream });
+        }
+        let (open, after) = match view.mic_mode {
+            MicMode::AlwaysOn => (true, 0),
+            MicMode::PushToTalk => (key, view.release_blocks),
+            MicMode::VoiceActivation => (speech >= view.voice_threshold, HANGOVER - 1),
+        };
+        let gate = open || self.hangover > 0;
+        self.hangover = if open { after } else { self.hangover.saturating_sub(1) };
+        let allowed = allowed && !view.speechless;
         controls.user_talking.store(gate && allowed, Relaxed);
-        (gate || view.mic_open) && allowed
+        ((gate || view.mic_open) && allowed, 0)
     }
 
     /// One block from the microphone.
@@ -115,8 +147,16 @@ impl Engine {
         }
 
         let mut samples = block.map(to_i16);
-        let wanted = self.wants_to_send(&view, level.speech);
-        let send = self.plugins.mic(&mut samples, wanted);
+        let (wanted, stream) = self.wants_to_send(&view, level.speech);
+        let send = if stream == 0 {
+            self.plugins.mic(&mut samples, wanted)
+        } else {
+            // A plugin's radio has nothing to do with it, but the plugin still wants to know the time
+            self.plugins.mic(&mut samples.clone(), false);
+            wanted
+        };
+        // What was said to some may not run on to others: end it with this block, and start anew with the next
+        let send = send && (!self.sending || stream == self.stream);
         if !send && !self.sending {
             return;
         }
@@ -129,18 +169,24 @@ impl Engine {
         }
         if send && !self.sending {
             let _ = self.encoder.reset_state();
+            self.stream = stream;
         }
         if self.bitrate != view.bitrate && self.encoder.set_bitrate(opus::Bitrate::Bits(view.bitrate)).is_ok() {
             self.bitrate = view.bitrate;
         }
         let mut payload = [0u8; MAX_VOICE - SEAL_OVERHEAD];
         if let Ok(length) = self.encoder.encode(&samples, &mut payload) {
-            self.shared.send_voice(self.sequence, !self.sending, !send, &payload[..length]);
+            self.shared.send_voice(self.stream, self.sequence, !self.sending, !send, &payload[..length]);
         }
         if send != self.sending {
             self.sending = send;
             self.shared.controls.transmitting.store(send, Relaxed);
-            self.shared.set_talking(view.own_id, send);
+            self.shared.cue(if send { Cue::TalkStart } else { Cue::TalkEnd });
+            self.shared.controls.whispering.store(send && self.stream > 0, Relaxed);
+            self.shared.set_talking(view.own_id, send, self.stream > 0);
+            if !send && stream != self.stream {
+                self.stream = stream;
+            }
         }
     }
 
@@ -153,7 +199,13 @@ impl Engine {
                         std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                         std::collections::hash_map::Entry::Vacant(e) => {
                             let Ok(decoder) = opus::Decoder::new(SAMPLE_RATE, opus::Channels::Mono) else { continue };
-                            e.insert(Remote { jitter: JitterBuffer::default(), decoder, talking: false })
+                            e.insert(Remote {
+                                jitter: JitterBuffer::default(),
+                                decoder,
+                                talking: false,
+                                whisper: false,
+                                audible: 0,
+                            })
                         }
                     };
                     remote.jitter.push(frame, now);
@@ -165,9 +217,11 @@ impl Engine {
                     self.remotes.clear();
                     self.sending = false;
                     self.shared.controls.transmitting.store(false, Relaxed);
+                    self.shared.controls.whispering.store(false, Relaxed);
                     self.shared.controls.user_talking.store(false, Relaxed);
                 }
                 AudioEvent::Sound(sound) => self.sounds.push((sound, 0)),
+                AudioEvent::Cue(sound) => self.cues.push((sound, 0)),
             }
         }
     }
@@ -179,17 +233,38 @@ impl Engine {
         self.mix.clear();
         self.mix.resize(FRAME * channels, 0.0);
 
+        let matters = |id: &ClientId, r: &Remote| r.audible > 0 && !r.whisper && view.priority.contains(id);
+        let ducked = self.remotes.iter().any(|(id, r)| matters(id, r) && !view.muted.contains(id));
+        let before = self.duck;
+        self.duck = if ducked { (before - DUCK_STEP).max(DUCKED) } else { (before + DUCK_STEP).min(1.0) };
+
         for (&client, remote) in &mut self.remotes {
+            let was_whisper = remote.whisper;
             let voice = remote.next(now);
-            if remote.talking != voice.is_some() && self.shared.set_talking(client, voice.is_some()) {
+            let changed = remote.talking != voice.is_some() || was_whisper != remote.whisper;
+            if changed && self.shared.set_talking(client, voice.is_some(), remote.whisper) {
                 remote.talking = voice.is_some();
             }
+            let loud = voice.is_some_and(|v| rms(&v) > AUDIBLE);
+            remote.audible = if loud { AUDIBLE_FOR } else { remote.audible.saturating_sub(1) };
             let Some(mut voice) = voice else { continue };
-            if deafened || view.muted.contains(&client) {
+            let refused = if remote.whisper { &view.unwanted } else { &view.muted };
+            if deafened || refused.contains(&client) {
                 continue;
             }
             if let Some(gain) = view.gains.get(&client) {
                 voice.iter_mut().for_each(|s| *s *= gain);
+            }
+            if remote.whisper {
+                for (frame, s) in self.mix.chunks_mut(channels).zip(voice) {
+                    add_stereo(frame, s, s);
+                }
+                continue;
+            }
+            if (before < 1.0 || self.duck < 1.0) && !view.priority.contains(&client) {
+                for (i, s) in voice.iter_mut().enumerate() {
+                    *s *= before + (self.duck - before) * i as f32 / FRAME as f32;
+                }
             }
             let stereo = self.plugins.voice(client, &voice.map(to_i16));
             for (frame, voice) in self.mix.chunks_mut(channels).zip(stereo.chunks(2)) {
@@ -197,13 +272,7 @@ impl Engine {
             }
         }
 
-        for (sound, position) in &mut self.sounds {
-            for (frame, s) in self.mix.chunks_mut(channels).zip(sound[*position..].as_chunks::<2>().0) {
-                add_stereo(frame, s[0], s[1]);
-            }
-            *position = (*position + FRAME * 2).min(sound.len());
-        }
-        self.sounds.retain(|(sound, position)| *position + 1 < sound.len());
+        play(&mut self.sounds, &mut self.mix, channels);
 
         self.limiter.process(&mut self.mix, channels);
         if view.online {
@@ -222,6 +291,7 @@ impl Engine {
                 add_stereo(frame, s, s);
             }
         }
+        play(&mut self.cues, &mut self.mix, channels);
         self.mix.iter_mut().for_each(|s| *s = (*s * view.output_gain).clamp(-1.0, 1.0));
         if let Some(echo) = &mut self.echo {
             echo.played(&self.mix, channels);
@@ -233,6 +303,17 @@ impl Engine {
     pub fn stats(&self) -> Vec<(ClientId, f64, Stats)> {
         self.remotes.iter().map(|(id, r)| (*id, r.jitter.delay_ms(), r.jitter.stats)).collect()
     }
+}
+
+/// Adds the next block of each sound, and forgets those that are over.
+fn play(sounds: &mut Vec<(Vec<f32>, usize)>, mix: &mut [f32], channels: usize) {
+    for (sound, position) in &mut *sounds {
+        for (frame, s) in mix.chunks_mut(channels).zip(sound[*position..].as_chunks::<2>().0) {
+            add_stereo(frame, s[0], s[1]);
+        }
+        *position = (*position + FRAME * 2).min(sound.len());
+    }
+    sounds.retain(|(sound, position)| *position + 1 < sound.len());
 }
 
 fn add_stereo(frame: &mut [f32], left: f32, right: f32) {
@@ -250,6 +331,7 @@ impl Remote {
         match self.jitter.pull(now) {
             Pull::Idle => return None,
             Pull::Frame { packet, squeeze } => {
+                self.whisper = packet.whisper;
                 self.decode(&packet.opus, &mut out);
                 if let Some(second) = squeeze {
                     // Blend two frames into the time of one: barely audible, and 10 ms less delay

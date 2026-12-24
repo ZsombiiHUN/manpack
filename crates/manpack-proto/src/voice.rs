@@ -1,16 +1,21 @@
-use crate::{ClientId, MAX_VOICE};
+use crate::{ClientId, MAX_VOICE, WHISPERS};
 
 const LAST: u8 = 1;
 const PREVIOUS: u8 = 2;
+/// The other bits hold the stream.
+const STREAM_SHIFT: u32 = 2;
 const HEAD: usize = 1;
 
 /// One 10 ms Opus frame (RFC 6716) from a client, as a QUIC datagram (RFC 9221):
 /// `flags:u8 [length:u16be previous] frame`. Both frames are `SFrame` ciphertexts (RFC 9605); their counters number them.
 ///
+/// The flags also say which stream it is: 0 for the channel, or one of the talker's whispers.
+///
 /// Clients always add the previous frame. The server takes it out for listeners whose connection loses
 /// nothing; for the others it makes up for a lost packet.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VoicePacket {
+    pub stream: u8,
     /// The last frame of a transmission.
     pub last: bool,
     pub frame: Vec<u8>,
@@ -28,7 +33,8 @@ impl VoicePacket {
         let fits = |p: &&Vec<u8>| p.len() + self.frame.len() <= MAX_VOICE;
         let previous = self.previous.as_ref().filter(fits).and_then(|p| Some((u16::try_from(p.len()).ok()?, p)));
         let mut out = Vec::with_capacity(HEAD + 2 + MAX_VOICE);
-        out.push((u8::from(self.last) * LAST) | (u8::from(previous.is_some()) * PREVIOUS));
+        let flags = (u8::from(self.last) * LAST) | (u8::from(previous.is_some()) * PREVIOUS);
+        out.push(flags | self.stream << STREAM_SHIFT);
         if let Some((length, previous)) = previous {
             out.extend_from_slice(&length.to_be_bytes());
             out.extend_from_slice(previous);
@@ -39,7 +45,12 @@ impl VoicePacket {
 
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let (flags, previous, frame) = split(bytes)?;
-        Some(Self { last: flags & LAST != 0, frame: frame.to_vec(), previous: previous.map(<[u8]>::to_vec) })
+        Some(Self {
+            stream: flags >> STREAM_SHIFT,
+            last: flags & LAST != 0,
+            frame: frame.to_vec(),
+            previous: previous.map(<[u8]>::to_vec),
+        })
     }
 }
 
@@ -57,7 +68,7 @@ fn split(bytes: &[u8]) -> Option<Parts<'_>> {
         (None, body)
     };
     let fits = previous.map_or(0, <[u8]>::len) + frame.len() <= MAX_VOICE;
-    let known = flags & !(LAST | PREVIOUS) == 0;
+    let known = flags >> STREAM_SHIFT <= WHISPERS;
     (known && fits && frame_ok(frame) && previous.is_none_or(frame_ok)).then_some((flags, previous, frame))
 }
 
@@ -68,13 +79,21 @@ pub struct RelayedVoice {
     pub packet: VoicePacket,
 }
 
+/// A voice packet, ready to be passed on
+pub struct Wrapped {
+    pub stream: u8,
+    pub full: Vec<u8>,
+    /// Without the previous frame
+    pub slim: Vec<u8>,
+}
+
 impl RelayedVoice {
-    /// Adds the sender to an encoded packet: as it is, and without the previous frame. None if malformed.
-    pub fn wrap(from: ClientId, packet: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    /// Adds the sender to an encoded packet. None if malformed.
+    pub fn wrap(from: ClientId, packet: &[u8]) -> Option<Wrapped> {
         let (flags, _, frame) = split(packet)?;
         let full = [&from.to_be_bytes(), packet].concat();
         let slim = [&from.to_be_bytes(), &[flags & !PREVIOUS][..], frame].concat();
-        Some((full, slim))
+        Some(Wrapped { stream: flags >> STREAM_SHIFT, full, slim })
     }
 
     pub fn decode(bytes: &[u8]) -> Option<Self> {
@@ -89,8 +108,9 @@ mod tests {
 
     #[test]
     fn round_trip() {
-        let packet = VoicePacket { last: true, frame: vec![1, 2, 3], previous: Some(vec![4, 5]) };
-        let (full, slim) = RelayedVoice::wrap(513, &packet.encode()).unwrap();
+        let packet = VoicePacket { stream: 3, last: true, frame: vec![1, 2, 3], previous: Some(vec![4, 5]) };
+        let Wrapped { stream, full, slim } = RelayedVoice::wrap(513, &packet.encode()).unwrap();
+        assert_eq!(stream, 3);
         assert_eq!(RelayedVoice::decode(&full), Some(RelayedVoice { from: 513, packet: packet.clone() }));
         let without = VoicePacket { previous: None, ..packet };
         assert_eq!(RelayedVoice::decode(&slim), Some(RelayedVoice { from: 513, packet: without }));
@@ -98,20 +118,20 @@ mod tests {
 
     #[test]
     fn two_large_frames_do_not_share_a_packet() {
-        let packet = VoicePacket { last: false, frame: vec![1; 600], previous: Some(vec![2; 600]) };
+        let packet = VoicePacket { stream: 0, last: false, frame: vec![1; 600], previous: Some(vec![2; 600]) };
         let decoded = VoicePacket::decode(&packet.encode()).unwrap();
         assert_eq!((decoded.frame.len(), decoded.previous), (600, None));
     }
 
     #[test]
     fn malformed_packets_are_refused() {
-        for malformed in [&[][..], &[0], &[4, 1]] {
-            assert_eq!(RelayedVoice::wrap(1, malformed), None);
+        for malformed in [&[][..], &[0], &[(WHISPERS + 1) << STREAM_SHIFT, 1], &[0xFF, 1]] {
+            assert!(RelayedVoice::wrap(1, malformed).is_none());
         }
-        assert_eq!(RelayedVoice::wrap(1, &vec![0; HEAD + 1 + MAX_VOICE]), None);
+        assert!(RelayedVoice::wrap(1, &vec![0; HEAD + 1 + MAX_VOICE]).is_none());
         // Previous frame: missing length, longer than the packet, empty, nothing after it
         for body in [&[][..], &[1], &[0, 9, 1, 1], &[0, 0, 1], &[0, 2, 1, 1]] {
-            assert_eq!(RelayedVoice::wrap(1, &[&[PREVIOUS], body].concat()), None, "{body:?}");
+            assert!(RelayedVoice::wrap(1, &[&[PREVIOUS], body].concat()).is_none(), "{body:?}");
         }
     }
 }

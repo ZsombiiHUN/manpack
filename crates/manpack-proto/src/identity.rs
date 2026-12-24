@@ -70,6 +70,11 @@ pub(crate) fn verify(public_key: &[u8; 32], parts: &[&[u8]], signature: &[u8]) -
     key.verify_strict(&parts.concat(), &signature).is_ok()
 }
 
+/// A key that nobody can guess, as text
+pub fn random_key() -> String {
+    crate::tls::hex(&rand::random::<[u8; 16]>())
+}
+
 /// The hash of a public key: who somebody is.
 pub fn uid(public_key: &[u8; 32]) -> String {
     crate::tls::hex(&Sha256::digest(public_key))
@@ -104,6 +109,15 @@ impl PasswordKey {
             .hash_password_into(password.as_bytes(), &Sha256::digest(server), &mut key)
             .expect("the lengths are fixed");
         Some(Self(key))
+    }
+
+    /// For files. Whoever has it can log in with it, like with the password.
+    pub fn to_hex(&self) -> String {
+        crate::tls::hex(&self.0)
+    }
+
+    pub fn from_hex(text: &str) -> Option<Self> {
+        crate::tls::unhex(text)?.try_into().ok().map(Self)
     }
 
     /// Shows on this one TLS session that we know the password (HMAC, RFC 2104).
@@ -150,6 +164,7 @@ mod tests {
         let ours = key("pässword", "s");
         let proof = ours.prove(&[1; 32]);
         assert!(ours.accepts(&proof, &[1; 32]) && !ours.accepts(&proof, &[2; 32]));
+        assert_eq!(PasswordKey::from_hex(&ours.to_hex()), Some(ours));
         // Written with a separate accent
         assert_eq!(key("pa\u{308}ssword", "s"), ours);
         for other in [key("Pässword", "s"), key("pässword", "t"), key("\u{200b}", "s")] {

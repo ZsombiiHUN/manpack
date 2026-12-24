@@ -8,11 +8,12 @@
 mod bans;
 mod config;
 mod limit;
+mod manage;
 pub mod port;
 mod state;
 mod visitors;
 
-pub use config::{Channel, Config, Error};
+pub use config::{Channel, Config, Error, Person, Role};
 
 use limit::{Bucket, LossMeter, Rations};
 use manpack_proto::*;
@@ -38,6 +39,7 @@ pub struct Server {
     endpoint: quinn::Endpoint,
     address: SocketAddr,
     fingerprint: String,
+    admin_key: Option<String>,
 }
 
 /// Loads the server's certificate from the folder, creating it on first start.
@@ -94,11 +96,9 @@ impl Server {
             .map_err(|e| format!("cannot listen on UDP {}: {e}", config.listen))?;
         let address = endpoint.local_addr()?;
         let passwords = password_keys(config, &fingerprint);
-        let hub = Arc::new(Hub {
-            state: Mutex::new(State::new(config, &passwords)?),
-            password: passwords.get(&config.password).copied(),
-            visitors: Visitors::new(config.max_per_address > 0),
-        });
+        let state = State::new(config, &passwords)?;
+        let admin_key = state.admin_key.clone();
+        let hub = Arc::new(Hub { state: Mutex::new(state), visitors: Visitors::new(config.max_per_address > 0) });
         let accepting = endpoint.clone();
         tokio::spawn(async move {
             let logins = Arc::new(Semaphore::new(MAX_LOGINS));
@@ -126,7 +126,7 @@ impl Server {
                 });
             }
         });
-        Ok(Self { endpoint, address, fingerprint })
+        Ok(Self { endpoint, address, fingerprint, admin_key })
     }
 
     pub fn address(&self) -> SocketAddr {
@@ -137,6 +137,11 @@ impl Server {
         &self.fingerprint
     }
 
+    /// Whoever enters it in the app becomes an admin. None if there is one already.
+    pub fn admin_key(&self) -> Option<&str> {
+        self.admin_key.as_deref()
+    }
+
     pub async fn stop(self) {
         self.endpoint.close(CLOSE_STOPPED.into(), b"server stopped");
         let _ = tokio::time::timeout(Duration::from_secs(2), self.endpoint.wait_idle()).await;
@@ -144,7 +149,6 @@ impl Server {
 }
 
 struct Hub {
-    password: Option<PasswordKey>,
     visitors: Visitors,
     state: Mutex<State>,
 }
@@ -203,21 +207,24 @@ impl Hub {
         };
         // Before the password, so that nobody banned can go on guessing
         let address = connection.remote_address().ip();
-        if self.state().is_banned(&uid, address) {
-            return Some(Err(Reject::Banned));
+        let (banned, password) = {
+            let state = self.state();
+            (state.is_banned(&uid, address), state.password.key)
+        };
+        if let Some(reject) = banned {
+            return Some(Err(reject));
         }
-        if self.password.is_some() && !self.visitors.may_try_password(address) {
+        if password.is_some() && !self.visitors.may_try_password(address) {
             return Some(Err(Reject::Wait));
         }
-        if !opens(self.password.as_ref(), hello.password_proof, binding) {
+        if !opens(password.as_ref(), hello.password_proof, binding) {
             if hello.password_proof.is_some() {
                 self.visitors.wrong_password(address);
             }
             return Some(Err(Reject::WrongPassword));
         }
         let (sender, queue) = mpsc::channel(QUEUE);
-        let session =
-            Session { connection: connection.clone(), queue: sender, muted: Default::default(), lossy: false };
+        let session = Session::new(connection.clone(), sender);
         let user =
             User { name: name.clone(), uid: uid.clone(), public_key: hello.public_key, voice_key: hello.voice_key };
         let result = self.state().join(user, session);
@@ -252,21 +259,22 @@ impl Hub {
             // Twice what the highest bitrate needs, with the copy of the frame before
             let mut bytes = Bucket::new(65_536.0, 49_152.0);
             let changes = self.state().changes();
-            let (mut seen, mut listeners) = (None, Vec::new());
+            let (mut seen, mut listeners) = (None, HashMap::new());
             while let Ok(packet) = connection.read_datagram().await {
                 if bucket.take(1.0)
                     && bytes.take(packet.len() as f64)
-                    && let Some((full, slim)) = RelayedVoice::wrap(id, &packet)
+                    && let Some(Wrapped { stream, full, slim }) = RelayedVoice::wrap(id, &packet)
                 {
                     let (full, slim) = (bytes::Bytes::from(full), bytes::Bytes::from(slim));
                     // Asking who listens needs the lock everybody shares, so only when it may have changed.
                     // Read first: a change in between is then noticed at the next packet.
                     let now = changes.load(Acquire);
                     if seen != Some(now) {
-                        listeners = self.state().listeners(id);
+                        listeners.clear();
                         seen = Some(now);
                     }
-                    for (listener, lossy) in &listeners {
+                    let listeners = listeners.entry(stream).or_insert_with(|| self.state().listeners(id, stream));
+                    for (listener, lossy) in &*listeners {
                         // Fails only if the listener is going away or its path is too narrow
                         let _ = listener.send_datagram(if *lossy { full.clone() } else { slim.clone() });
                     }
@@ -326,7 +334,7 @@ impl Hub {
                     state.notice(id, refusal);
                 }
             }
-            ClientMessage::ShareSecret(secrets) => {
+            ClientMessage::ShareSecret { stream, secrets } => {
                 // Opening one is work, so nobody gets more at once than the two that can be in use
                 let mut counts = HashMap::new();
                 let fine = |(id, secret): &(ClientId, Vec<u8>)| {
@@ -334,16 +342,46 @@ impl Hub {
                     *count += 1;
                     *count <= 2 && secret.len() <= MAX_SHARED_SECRET
                 };
-                if secrets.len() > MAX_SHARED_SECRETS || !secrets.iter().all(fine) {
+                if stream > WHISPERS || secrets.len() > MAX_SHARED_SECRETS || !secrets.iter().all(fine) {
                     return false;
                 }
-                state.share_secrets(id, secrets);
+                state.share_secrets(id, stream, secrets);
             }
-            ClientMessage::SetStatus { mic_muted, deafened } => state.set_status(id, mic_muted, deafened),
+            ClientMessage::SetWhisper { stream, clients } => {
+                if !(1..=WHISPERS).contains(&stream) || clients.len() > MAX_WHISPER {
+                    return false;
+                }
+                state.set_whisper(id, stream, clients);
+            }
+            ClientMessage::SetStatus(status) => state.set_status(id, status),
             ClientMessage::MuteClients { clients, muted } => state.mute(id, &clients, muted),
-            ClientMessage::Remove { client, ban } => state.remove(id, client, ban),
-            ClientMessage::ListBans => state.send_bans(id),
-            ClientMessage::Unban(uid) => state.unban(id, &uid),
+            ClientMessage::Move { clients, .. } if clients.len() > MAX_MOVED => return false,
+            ClientMessage::Move { .. }
+            | ClientMessage::Silence { .. }
+            | ClientMessage::Kick { .. }
+            | ClientMessage::Ban { .. }
+            | ClientMessage::ListBans
+            | ClientMessage::Unban(_)
+            | ClientMessage::EditChannel { .. }
+            | ClientMessage::RemoveChannel(_)
+            | ClientMessage::ShiftChannel { .. }
+            | ClientMessage::EditServer { .. }
+            | ClientMessage::EditRoles(_)
+            | ClientMessage::ListPeople
+            | ClientMessage::SetRole { .. } => {
+                if let Err(refusal) = manage(&mut state, id, message) {
+                    state.notice(id, refusal);
+                }
+            }
+            ClientMessage::UseAdminKey(key) => {
+                let address = connection.remote_address().ip();
+                if !self.visitors.may_try_password(address) {
+                    state.notice(id, "Too many wrong keys. Try again in a minute.");
+                } else if let Err(refusal) = state.use_admin_key(id, &key) {
+                    self.visitors.wrong_password(address);
+                    state.notice(id, refusal);
+                }
+            }
             ClientMessage::SetData { plugin, value } => {
                 if !valid_plugin_id(&plugin) || value.len() > MAX_CLIENT_DATA {
                     return false;
@@ -358,6 +396,25 @@ impl Hub {
             }
         }
         true
+    }
+}
+
+fn manage(state: &mut State, id: ClientId, message: ClientMessage) -> Result<(), &'static str> {
+    match message {
+        ClientMessage::Move { clients, channel } => state.move_clients(id, &clients, channel),
+        ClientMessage::Silence { client, silenced } => state.silence(id, client, silenced),
+        ClientMessage::Kick { client, reason } => state.kick(id, client, reason),
+        ClientMessage::Ban { client, reason, seconds } => state.ban(id, client, reason, seconds),
+        ClientMessage::ListBans => state.list_bans(id),
+        ClientMessage::Unban(uid) => state.unban(id, &uid),
+        ClientMessage::EditChannel { info, password } => state.edit_channel(id, info, password),
+        ClientMessage::RemoveChannel(channel) => state.remove_channel(id, channel),
+        ClientMessage::ShiftChannel { channel, up } => state.shift_channel(id, channel, up),
+        ClientMessage::EditServer { info, password } => state.edit_server(id, info, password),
+        ClientMessage::EditRoles(roles) => state.edit_roles(id, roles),
+        ClientMessage::ListPeople => state.list_people(id),
+        ClientMessage::SetRole { uid, role } => state.set_role(id, &uid, role),
+        _ => Ok(()),
     }
 }
 

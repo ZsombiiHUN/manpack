@@ -58,6 +58,10 @@ pub struct Rations {
     moves: Bucket,
     /// Messages with voice secrets
     secrets: Bucket,
+    /// Changes to the server, and long lists
+    management: Bucket,
+    /// What they last said about being away: whoever comes and goes changes channels
+    away: bool,
 }
 
 impl Default for Rations {
@@ -68,6 +72,8 @@ impl Default for Rations {
             bytes: Bucket::new(32_768.0, 131_072.0),
             moves: Bucket::new(1.0, 10.0),
             secrets: Bucket::new(10.0, 60.0),
+            management: Bucket::new(3.0, 30.0),
+            away: false,
         }
     }
 }
@@ -80,10 +86,30 @@ impl Rations {
             ClientMessage::JoinChannel { .. } | ClientMessage::CreateChannel { .. } => {
                 return self.moves.spend(1.0).await;
             }
-            ClientMessage::ShareSecret(_) => return self.secrets.spend(1.0).await,
+            ClientMessage::ShareSecret { .. } | ClientMessage::SetWhisper { .. } => {
+                return self.secrets.spend(1.0).await;
+            }
+            ClientMessage::ListBans
+            | ClientMessage::ListPeople
+            | ClientMessage::Unban(_)
+            | ClientMessage::Move { .. }
+            | ClientMessage::EditChannel { .. }
+            | ClientMessage::RemoveChannel(_)
+            | ClientMessage::ShiftChannel { .. }
+            | ClientMessage::EditServer { .. }
+            | ClientMessage::EditRoles(_)
+            | ClientMessage::SetRole { .. } => return self.management.spend(1.0).await,
+            ClientMessage::SetStatus(status) if status.away != self.away => {
+                self.away = status.away;
+                return self.moves.spend(1.0).await;
+            }
             ClientMessage::SetData { value, .. } => value.len(),
             ClientMessage::PluginMessage { data, .. } => data.len(),
-            ClientMessage::SetStatus { .. } => 0,
+            ClientMessage::SetStatus(_)
+            | ClientMessage::Silence { .. }
+            | ClientMessage::Kick { .. }
+            | ClientMessage::Ban { .. }
+            | ClientMessage::UseAdminKey(_) => 0,
             _ => return,
         };
         self.passed_on.spend(1.0).await;

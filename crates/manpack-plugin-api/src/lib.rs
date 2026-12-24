@@ -60,6 +60,7 @@ pub struct ManpackHost {
     pub set_mic_open: unsafe extern "C" fn(H, i32),
     pub get_local_int: unsafe extern "C" fn(H, i32) -> i32,
     pub play_sound: unsafe extern "C" fn(H, *const i16, usize, u32, u32, f32) -> i32,
+    pub set_in_game: unsafe extern "C" fn(H, i32),
 }
 
 #[repr(C)]

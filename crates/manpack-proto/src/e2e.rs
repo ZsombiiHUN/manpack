@@ -9,6 +9,9 @@
 //!   the others take the same step on their own. When somebody leaves, talkers start over with a new secret, a few
 //!   seconds later.
 //!
+//! Whispers work the same way, each with a secret of its own that only those who are meant to hear it get. Secrets and
+//! frames say which stream they belong to, so the server cannot pass a whisper off as said to the channel.
+//!
 //! What the server still sees: who is in which channel, who talks when, and plugin messages.
 //!
 //! Frames are not signed one by one. Everybody who may hear a talker holds that talker's secret, so a listener who
@@ -23,7 +26,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 const KEY_CONTEXT: &[u8] = b"manpack voice key v1";
-const SECRET_CONTEXT: &[u8] = b"manpack voice secret v2";
+const SECRET_CONTEXT: &[u8] = b"manpack voice secret v3";
 /// The most that sealing adds to a frame
 pub const SEAL_OVERHEAD: usize = OVERHEAD;
 /// How many bits of a key ID count the steps; the others count the secrets that were handed out
@@ -107,20 +110,21 @@ impl Secret {
 
 /// A talker's secret, to be sealed for each listener.
 pub struct SharedSecret {
+    stream: u8,
     id: u64,
     base: [u8; HASH],
 }
 
 impl SharedSecret {
-    const SIZE: usize = 8 + HASH;
+    const SIZE: usize = 9 + HASH;
 
-    fn of(secret: &Secret) -> Self {
-        Self { id: secret.key.id(), base: secret.base }
+    fn of(stream: u8, secret: &Secret) -> Self {
+        Self { stream, id: secret.key.id(), base: secret.base }
     }
 
     /// `own` is the talker's connection. None if the listener's key is unusable.
     pub fn seal_for(&self, identity: &Identity, own: &VoiceKeyPair, listener: &VoiceKey) -> Option<Vec<u8>> {
-        let body = [&self.id.to_be_bytes()[..], &self.base].concat();
+        let body = [&[self.stream][..], &self.id.to_be_bytes(), &self.base].concat();
         let signature = identity.sign(&[SECRET_CONTEXT, &own.public.key, &listener.key, &body]);
         let plain = [body, signature].concat();
         let (encapsulated, sealed) =
@@ -131,6 +135,7 @@ impl SharedSecret {
 
 /// Seals our own voice.
 pub struct Talker {
+    stream: u8,
     secret: Secret,
     /// The last frame number sealed with it
     used: Option<u32>,
@@ -140,11 +145,20 @@ pub struct Talker {
 
 impl Default for Talker {
     fn default() -> Self {
-        Self { secret: Secret::fresh(0), used: None, next: None }
+        Self::new(0)
     }
 }
 
+/// What a frame's seal covers besides the sound
+fn metadata(stream: u8, last: bool) -> [u8; 1] {
+    [stream << 1 | u8::from(last)]
+}
+
 impl Talker {
+    pub fn new(stream: u8) -> Self {
+        Self { stream, secret: Secret::fresh(0), used: None, next: None }
+    }
+
     fn switch(&mut self, now: Instant) {
         if let Some((_, secret)) = self.next.take_if(|(from, _)| *from <= now) {
             self.secret = secret;
@@ -159,7 +173,7 @@ impl Talker {
             return None;
         }
         self.used = Some(sequence);
-        Some(self.secret.key.seal(sequence.into(), &[last.into()], frame))
+        Some(self.secret.key.seal(sequence.into(), &metadata(self.stream, last), frame))
     }
 
     /// Somebody joined: they must not be able to open what was said before.
@@ -177,7 +191,7 @@ impl Talker {
         self.switch(now);
         let newest = self.next.as_ref().map_or(&self.secret, |(_, next)| next).generation();
         let secret = Secret::fresh(newest + 1);
-        let shared = SharedSecret::of(&secret);
+        let shared = SharedSecret::of(self.stream, &secret);
         self.next = Some((now + pause, secret));
         self.switch(now);
         shared
@@ -186,22 +200,35 @@ impl Talker {
     /// What somebody new needs in order to hear us.
     pub fn live(&self) -> Vec<SharedSecret> {
         let next = self.next.as_ref().map(|(_, next)| next);
-        [&self.secret].into_iter().chain(next).map(SharedSecret::of).collect()
+        [&self.secret].into_iter().chain(next).map(|s| SharedSecret::of(self.stream, s)).collect()
     }
 }
 
 /// Opens one other person's voice.
 #[derive(Default)]
 pub struct Listener {
+    stream: u8,
     /// Newest first
     secrets: VecDeque<Secret>,
     /// The newest frame opened so far
     newest: Option<u32>,
     /// Frames to go before following steps again
     rest: u32,
+    /// Only what is newer counts: the talker was gone, and somebody could play what they said before.
+    floor: Option<u32>,
 }
 
 impl Listener {
+    pub fn new(stream: u8) -> Self {
+        Self { stream, ..Self::default() }
+    }
+
+    /// The talker went out of sight. Should they come back on the same connection, nothing they said until now is accepted
+    /// any more.
+    pub fn pause(&mut self) {
+        self.floor = self.newest;
+    }
+
     /// Takes in what [`SharedSecret::seal_for`] made. False if it is not from this identity and connection, or not
     /// for us.
     pub fn accept(&mut self, own: &VoiceKeyPair, talker: &[u8; 32], talker_key: &VoiceKey, shared: &[u8]) -> bool {
@@ -214,8 +241,12 @@ impl Listener {
         if !verify(talker, &[SECRET_CONTEXT, &talker_key.key, &own.public.key, body], signature) {
             return false;
         }
+        let Some((&stream, body)) = body.split_first() else { return false };
         let Some((id, base)) = body.split_first_chunk() else { return false };
         let Ok(base) = base.try_into() else { return false };
+        if stream != self.stream {
+            return false;
+        }
         self.keep(Secret::new(u64::from_be_bytes(*id), base));
         true
     }
@@ -232,7 +263,8 @@ impl Listener {
         let header = Header::decode(sealed)?;
         let sequence = u32::try_from(header.counter).ok()?;
         let ahead = self.newest.map_or(1, |newest| sequence.wrapping_sub(newest).cast_signed());
-        if ahead < -MAX_AGE {
+        let gone = self.floor.is_some_and(|floor| sequence.wrapping_sub(floor).cast_signed() <= 0);
+        if gone || ahead < -MAX_AGE {
             return None;
         }
         self.rest = self.rest.saturating_sub(1);
@@ -244,7 +276,7 @@ impl Listener {
     }
 
     fn unseal(&mut self, header: Header, last: bool, sealed: &[u8]) -> Option<Vec<u8>> {
-        let metadata = [last.into()];
+        let metadata = metadata(self.stream, last);
         if let Some(secret) = self.secrets.iter().find(|s| s.key.id() == header.key_id) {
             return secret.key.open(header, &metadata, sealed);
         }
@@ -292,6 +324,37 @@ mod tests {
             let sealed = secret.seal_for(&from.identity, &from.keys, self.keys.public()).unwrap();
             listener.accept(&self.keys, &from.identity.public_key(), from.keys.public(), &sealed)
         }
+    }
+
+    #[test]
+    fn a_whisper_cannot_pass_for_something_else() {
+        let now = Instant::now();
+        let (a, b) = (Person::new(), Person::new());
+        let mut whisper = Talker::new(2);
+        let secret = &whisper.live()[0];
+        let mut channel = Listener::default();
+        assert!(!b.accepts(&mut channel, secret, &a) && !b.accepts(&mut Listener::new(1), secret, &a));
+        let mut listener = Listener::new(2);
+        assert!(b.accepts(&mut listener, secret, &a));
+        let sealed = whisper.seal(1, false, b"psst", now).unwrap();
+        // Even somebody who uses the right secret for the wrong stream does not get through
+        listener.stream = 1;
+        assert_eq!(listener.open(false, &sealed), None);
+        listener.stream = 2;
+        assert_eq!(listener.open(false, &sealed), Some((1, b"psst".to_vec())));
+    }
+
+    #[test]
+    fn nothing_from_before_a_pause_is_heard_after_it() {
+        let now = Instant::now();
+        let (a, b) = (Person::new(), Person::new());
+        let mut talker = Talker::default();
+        let mut listener = b.hears(&talker, &a);
+        let old = [1, 2].map(|n| talker.seal(n, false, b"old", now).unwrap());
+        assert!(listener.open(false, &old[0]).is_some() && listener.open(false, &old[1]).is_some());
+        listener.pause();
+        assert!(old.iter().all(|frame| listener.open(false, frame).is_none()));
+        assert!(listener.open(false, &talker.seal(3, false, b"new", now).unwrap()).is_some());
     }
 
     #[test]

@@ -12,6 +12,7 @@ mod e2e;
 mod identity;
 mod invite;
 mod message;
+mod roles;
 mod sframe;
 mod text;
 mod tls;
@@ -19,18 +20,19 @@ mod voice;
 mod wire;
 
 pub use e2e::{Listener, SEAL_OVERHEAD, SharedSecret, Talker, VoiceKey, VoiceKeyPair};
-pub use identity::{Identity, PasswordKey, uid, verify_hello, verify_update};
+pub use identity::{Identity, PasswordKey, random_key, uid, verify_hello, verify_update};
 pub use invite::{Invite, spaced};
 pub use message::*;
+pub use roles::{ROLE_ICONS, Rights, RoleId, RoleInfo};
 pub use text::{nickname, same_name, tidy};
 pub use tls::{
     client_config, fingerprint, generate_certificate, hex, peer_fingerprint, server_config, session_binding, unhex,
 };
-pub use voice::{RelayedVoice, VoicePacket};
+pub use voice::{RelayedVoice, VoicePacket, Wrapped};
 pub use wire::{WireError, recv, send};
 
 /// Bumped on every incompatible change.
-pub const PROTOCOL_VERSION: u16 = 4;
+pub const PROTOCOL_VERSION: u16 = 5;
 pub const DEFAULT_PORT: u16 = 24800;
 
 pub const SAMPLE_RATE: u32 = 48_000;
@@ -39,6 +41,18 @@ pub const FRAME: usize = 480;
 
 pub const MAX_NAME: usize = 64;
 pub const MAX_TOPIC: usize = 200;
+/// What a server says to everybody who joins
+pub const MAX_WELCOME: usize = 1000;
+pub const MAX_REASON: usize = 200;
+pub const MAX_ROLES: usize = 32;
+/// Channels inside channels
+pub const MAX_DEPTH: usize = 8;
+/// People one can move at once
+pub const MAX_MOVED: usize = 500;
+/// Voice goes to the channel in stream 0, and to people one whispers to in the others.
+pub const WHISPERS: u8 = 4;
+/// People who hear one whisper
+pub const MAX_WHISPER: usize = 200;
 pub const MAX_PASSWORD: usize = 128;
 pub const MAX_CHANNELS: usize = 1000;
 /// Voice secrets in one message

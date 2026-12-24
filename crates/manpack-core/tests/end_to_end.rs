@@ -1,10 +1,12 @@
 //! Real server, real connections, real codec; only the audio devices are simulated.
 #![allow(clippy::unwrap_used, clippy::panic, reason = "a test or tool may fail loudly")]
 
-use manpack_core::proto::{FRAME, Invite, generate_certificate};
-use manpack_core::settings::{MicMode, Profile, Settings};
-use manpack_core::{Connection, Manpack};
-use manpack_server::{Channel, Config, Server};
+use manpack_core::hotkey::Binding;
+use manpack_core::proto::{ChannelInfo, ClientId, FRAME, Invite, Rights, ServerInfo, generate_certificate};
+use manpack_core::settings::{Cues, MicMode, Profile, Settings};
+use manpack_core::whisper::{Whisper, WhisperTarget};
+use manpack_core::{Connection, Manpack, PasswordChange};
+use manpack_server::{Channel, Config, Person, Server};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -78,6 +80,8 @@ impl Peer {
             echo_cancellation: false,
             noise_suppression: false,
             auto_gain: false,
+            // They would count as something heard
+            cues: Cues { own: false, people: false, ..Cues::default() },
             ..Settings::default()
         };
         profile.save_settings(&settings).unwrap();
@@ -127,6 +131,14 @@ impl Peer {
 
     fn wait_online(&self) {
         wait(&format!("being online ({:?})", self.connection()), || self.connection() == Connection::Online);
+    }
+
+    fn id(&self) -> ClientId {
+        self.manpack.shared.with_model(|m| m.own_id)
+    }
+
+    fn channel(&self) -> String {
+        self.manpack.shared.with_model(|m| m.own_channel().map_or_default(|c| c.name.clone()))
     }
 
     fn sees(&self) -> usize {
@@ -205,7 +217,7 @@ fn talking_channels_volume_and_deafening() {
 
     // Deafened: silence, and others can see it
     b.manpack.set_deafened(true);
-    wait("the deafened mark", || a.manpack.shared.with_model(|m| m.clients[&b_id].info.deafened));
+    wait("the deafened mark", || a.manpack.shared.with_model(|m| m.clients[&b_id].info.status.deafened));
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(b.listen(200).0, 0.0);
     b.manpack.set_deafened(false);
@@ -706,26 +718,26 @@ fn admins_kick_ban_and_unban() {
     }
     wait("all to see each other", || [&admin, &b, &c].iter().all(|p| p.sees() == 3));
     let id = |p: &Peer| p.manpack.shared.with_model(|m| m.own_id);
-    let is_admin = |p: &Peer| p.manpack.shared.with_model(manpack_core::Model::is_admin);
+    let is_admin = |p: &Peer| p.manpack.shared.with_model(|m| m.may(Rights::BAN));
     let bans = || admin.manpack.shared.with_model(|m| m.bans.iter().map(|b| b.name.clone()).collect::<Vec<_>>());
     let failed = |p: &Peer, text: &str| {
         wait(text, || matches!(p.connection(), Connection::Failed(reason) if reason.contains(text)));
     };
     assert!(is_admin(&admin) && !is_admin(&b));
 
-    b.manpack.remove_client(id(&c), true);
-    wait("the refusal", || b.log().contains("Only admins may do that."));
+    b.manpack.ban(id(&c), "", None);
+    wait("the refusal", || b.log().contains("Your role does not allow that."));
     assert_eq!(c.connection(), Connection::Online);
-    admin.manpack.remove_client(id(&admin), true);
-    wait("the refusal", || admin.log().contains("Admins cannot be removed."));
+    admin.manpack.ban(id(&admin), "", None);
+    wait("the refusal", || admin.log().contains("only to people with a lower role"));
 
-    admin.manpack.remove_client(id(&b), false);
+    admin.manpack.kick(id(&b), "");
     failed(&b, "kicked by admin");
     b.connect(address);
     wait("b to be back", || admin.sees() == 3);
 
     // The others share its address, so only the identity is banned
-    admin.manpack.remove_client(id(&b), true);
+    admin.manpack.ban(id(&b), "", None);
     failed(&b, "banned by admin");
     wait("the list", || bans() == ["b"]);
     b.manpack.connect(&address.to_string(), "");
@@ -744,4 +756,203 @@ fn admins_kick_ban_and_unban() {
     admin.manpack.unban(&b.manpack.uid());
     wait("the empty list", || bans().is_empty());
     b.connect(address);
+}
+
+/// Whispers cross channels, reach nobody else, need no plugin's consent, and are not mixed up with what is said in the
+/// channel.
+#[test]
+fn whispering() {
+    let folder = TempFolder::new();
+    let config = Config { ban_file: Some(folder.0.join("bans.toml")), ..config() };
+    let server = TestServer::start(&config, generate_certificate().unwrap());
+    let [a, b, c] = ["a", "b", "c"].map(Peer::new);
+    for p in [&a, &b, &c] {
+        p.connect(server.address);
+    }
+    wait("all to see each other", || [&a, &b, &c].iter().all(|p| p.sees() == 3));
+    b.manpack.join_channel(2, "");
+    wait("the move", || b.channel() == "Arma" && a.manpack.shared.with_model(|m| m.clients[&b.id()].info.channel == 2));
+    for p in [&a, &b] {
+        p.manpack.shared.change_settings(|s| s.mic_mode = MicMode::PushToTalk);
+    }
+    a.manpack.shared.change_settings(|s| {
+        s.release_delay = 0;
+        s.whispers = vec![Whisper { key: Binding::default(), targets: vec![WhisperTarget::Channel("arma".into())] }];
+    });
+    wait("somebody to whisper to", || a.manpack.shared.whisper_reach(1) == 1);
+    // Mods mute everybody who is out of earshot, but a whisper is not theirs
+    b.manpack.shared.set_muted("mod", &[a.id()], true);
+    a.tone.store(true, Relaxed);
+    std::thread::sleep(Duration::from_millis(100));
+    let whisper = |p: &Peer, stream| p.manpack.shared.controls.whisper.store(stream, Relaxed);
+    whisper(&a, 1);
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(is_tone(b.listen(200).0));
+    assert_eq!(c.listen(200).0, 0.0);
+    assert!(b.manpack.shared.with_model(|m| m.clients[&a.id()].whispering));
+    // Plugins do not take it for somebody talking in the channel
+    assert!(!a.manpack.shared.controls.user_talking.load(Relaxed));
+    // Straight on to the channel with the other key
+    a.manpack.shared.controls.push_to_talk.store(true, Relaxed);
+    whisper(&a, 0);
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(is_tone(c.listen(200).0));
+    assert_eq!(b.listen(200).0, 0.0);
+    assert!(!c.manpack.shared.with_model(|m| m.clients[&a.id()].whispering));
+    a.manpack.shared.controls.push_to_talk.store(false, Relaxed);
+    a.tone.store(false, Relaxed);
+
+    // The answer finds its way back without any settings
+    wait("somebody to answer", || b.manpack.shared.whisper_reach(4) == 1);
+    b.tone.store(true, Relaxed);
+    whisper(&b, 4);
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(is_tone(a.listen(200).0));
+    assert_eq!(c.listen(200).0, 0.0);
+    whisper(&b, 0);
+
+    // Whoever is muted by hand does not get through with a whisper either
+    b.manpack.shared.change_settings(|s| {
+        s.muted_people.insert(a.manpack.uid());
+    });
+    a.tone.store(true, Relaxed);
+    whisper(&a, 1);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(b.listen(200).0, 0.0);
+    b.manpack.shared.change_settings(|s| s.muted_people.clear());
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(is_tone(b.listen(200).0));
+    b.manpack.shared.change_settings(|s| s.accept_whispers = false);
+    wait("the whisper to end", || a.manpack.shared.whisper_reach(1) == 0);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(b.listen(200).0, 0.0);
+    for p in [&a, &b, &c] {
+        assert!(!p.log().contains("decrypt") && !p.log().contains("Warning"), "{}", p.log());
+    }
+}
+
+/// What an officer and the settings of a channel do to people's voices.
+#[test]
+fn channel_rules_and_priority() {
+    let (officer, a, b) = (Peer::new("officer"), Peer::new("a"), Peer::new("b"));
+    let stage = Channel { name: "Stage".into(), speak_from: "Officer".into(), ..Channel::default() };
+    let drill = Channel { name: "Drill".into(), push_to_talk: true, ..Channel::default() };
+    let config = Config {
+        people: vec![Person { uid: officer.manpack.uid(), name: String::new(), role: "Officer".into() }],
+        channels: vec![Channel { name: "Lobby".into(), ..Channel::default() }, stage, drill],
+        ..config()
+    };
+    let server = TestServer::start(&config, generate_certificate().unwrap());
+    for p in [&officer, &a, &b] {
+        p.connect(server.address);
+    }
+    let all = [&officer, &a, &b];
+    wait("all to see each other", || all.iter().all(|p| p.sees() == 3));
+    a.tone.store(true, Relaxed);
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(is_tone(b.listen(200).0));
+    let to = |channel| officer.manpack.move_clients(all.iter().map(|p| p.id()).collect(), channel);
+    to(2);
+    wait("the move", || all.iter().all(|p| p.channel() == "Stage"));
+    assert_eq!(a.manpack.shared.with_model(manpack_core::Model::speechless), Some("You can only listen here"));
+    wait("silence", || !a.manpack.shared.controls.transmitting.load(Relaxed));
+    a.manpack.shared.with_wishes("mod", |w| w.mic_open = true);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!a.manpack.shared.controls.transmitting.load(Relaxed), "a mod cannot open it either");
+    a.manpack.shared.with_wishes("mod", |w| w.mic_open = false);
+    officer.tone.store(true, Relaxed);
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(is_tone(b.listen(200).0));
+
+    // Only with a key, whatever people have set
+    to(3);
+    wait("the move", || all.iter().all(|p| p.channel() == "Drill"));
+    let sending = |p: &Peer| p.manpack.shared.controls.transmitting.load(Relaxed);
+    wait("silence", || all.iter().all(|p| !sending(p)));
+    a.manpack.shared.controls.push_to_talk.store(true, Relaxed);
+    wait("the key", || sending(&a));
+    // The key's end does not cut off the end of the word
+    let released = Instant::now();
+    a.manpack.shared.controls.push_to_talk.store(false, Relaxed);
+    wait("the end", || !sending(&a));
+    assert!((120..400).contains(&released.elapsed().as_millis()), "{:?}", released.elapsed());
+
+    // Muted for everyone
+    a.manpack.shared.controls.push_to_talk.store(true, Relaxed);
+    wait("the key", || sending(&a));
+    officer.manpack.silence(a.id(), true);
+    wait("silence", || !sending(&a));
+    assert_eq!(a.manpack.shared.with_model(manpack_core::Model::speechless), Some("Muted for everyone"));
+}
+
+/// While somebody with priority talks, the others are quieter, except in a game, where a mod decides.
+#[test]
+fn a_priority_speaker_is_heard_above_the_others() {
+    let (officer, a, b) = (Peer::new("officer"), Peer::new("a"), Peer::new("b"));
+    let config = Config {
+        people: vec![Person { uid: officer.manpack.uid(), name: String::new(), role: "Officer".into() }],
+        ..config()
+    };
+    let server = TestServer::start(&config, generate_certificate().unwrap());
+    officer.manpack.shared.change_settings(|s| s.mic_mode = MicMode::PushToTalk);
+    for p in [&officer, &a, &b] {
+        p.connect(server.address);
+    }
+    wait("all to see each other", || [&officer, &a, &b].iter().all(|p| p.sees() == 3));
+    a.tone.store(true, Relaxed);
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(is_tone(b.listen(200).0));
+    // An open microphone alone holds nobody down
+    officer.manpack.shared.controls.push_to_talk.store(true, Relaxed);
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(is_tone(b.listen(200).0));
+    // Turned down for b, so that only the other one is measured
+    b.manpack.shared.change_settings(|s| {
+        s.volumes.insert(officer.manpack.uid(), -40.0);
+    });
+    officer.tone.store(true, Relaxed);
+    std::thread::sleep(Duration::from_millis(400));
+    let quiet = b.listen(200).0;
+    assert!((TONE * 0.18..TONE * 0.33).contains(&quiet), "{quiet}");
+    b.manpack.shared.with_wishes("mod", |w| w.in_game = true);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(is_tone(b.listen(200).0));
+}
+
+/// An admin changes the server from the app, and everybody sees it.
+#[test]
+fn managing_a_server_from_the_app() {
+    let server = TestServer::new();
+    let key = server.server.as_ref().unwrap().admin_key().unwrap().to_owned();
+    let (admin, b) = (Peer::new("admin"), Peer::new("b"));
+    admin.connect(server.address);
+    b.connect(server.address);
+    wait("both to see each other", || admin.sees() == 2 && b.sees() == 2);
+    admin.manpack.use_admin_key(&key);
+    wait("the role", || admin.manpack.shared.with_model(|m| m.may(Rights::SERVER)));
+    let info = ChannelInfo { name: "Vault".into(), bitrate: 96_000, ..ChannelInfo::default() };
+    admin.manpack.edit_channel(info, PasswordChange::Set("pw".into()));
+    let vault = |p: &Peer| p.manpack.shared.with_model(|m| m.channels.iter().find(|c| c.name == "Vault").cloned());
+    wait("the channel", || vault(&b).is_some_and(|c| c.has_password));
+    let id = vault(&b).unwrap().id;
+    b.manpack.join_channel(id, "");
+    wait("the refusal", || b.log().contains("Wrong channel password"));
+    b.manpack.join_channel(id, "pw");
+    wait("the move", || b.channel() == "Vault");
+    admin.manpack.edit_channel(vault(&admin).unwrap(), PasswordChange::Set(String::new()));
+    wait("no password", || vault(&b).is_some_and(|c| !c.has_password));
+    let server_info = admin.manpack.shared.with_model(|m| m.server.clone());
+    admin.manpack.edit_server(
+        ServerInfo { name: "Our unit".into(), welcome: "Hi".into(), ..server_info },
+        PasswordChange::Set("door".into()),
+    );
+    wait("the name", || b.manpack.shared.with_model(|m| m.server.name == "Our unit" && m.server.has_password));
+    admin.manpack.remove_channel(id);
+    wait("the way back", || b.channel() == "Lobby" && vault(&b).is_none());
+    // The new password counts from the next login on
+    let c = Peer::new("c");
+    c.manpack.connect(&server.address.to_string(), "");
+    wait("the refusal", || matches!(c.connection(), Connection::Failed(r) if r.contains("wrong server password")));
+    c.manpack.connect(&server.address.to_string(), "door");
+    c.wait_online();
 }

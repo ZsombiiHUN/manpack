@@ -70,35 +70,43 @@ fn messages() {
         public_key: ann.public_key(),
         voice_key: key,
         channel: 1,
-        mic_muted: false,
-        deafened: true,
-        admin: false,
+        status: Status::default(),
+        silenced: false,
+        role: 1,
         data: [("tre".to_owned(), "data".to_owned())].into(),
     };
-    let channel = ChannelInfo {
-        id: 1,
-        parent: 0,
-        name: "Lobby".into(),
-        topic: "x".into(),
-        has_password: false,
-        max_clients: 0,
-        temporary: false,
-        bitrate: 48_000,
+    let channel =
+        ChannelInfo { id: 1, name: "Lobby".into(), topic: "x".into(), bitrate: 48_000, ..ChannelInfo::default() };
+    let role = RoleInfo { id: 1, name: "Admin".into(), icon: 1, rights: Rights::ALL };
+    let about = ServerInfo {
+        name: "Server".into(),
+        welcome: "Hello\nthere".into(),
+        roles: vec![role.clone(), role.clone()],
+        ..ServerInfo::default()
     };
     let client = [
         ClientMessage::Hello(hello),
-        ClientMessage::ShareSecret(vec![(1, vec![1; 20]), (2, vec![2; 20])]),
+        ClientMessage::ShareSecret { stream: 1, secrets: vec![(1, vec![1; 20]), (2, vec![2; 20])] },
+        ClientMessage::SetWhisper { stream: 2, clients: vec![1, 2, 3] },
+        ClientMessage::EditRoles(vec![role.clone(), role]),
+        ClientMessage::EditServer { info: about.clone(), password: NewPassword::Remove },
+        ClientMessage::EditChannel { info: channel.clone(), password: NewPassword::Keep },
         ClientMessage::PluginMessage { plugin: "tre".into(), target: Target::Clients(vec![1, 2]), data: vec![1; 9] },
     ];
     let server = [
         ServerMessage::Welcome {
             you: 1,
-            server_name: "Server".into(),
-            may_create_channels: true,
+            server: about,
             channels: vec![channel.clone(), channel],
             clients: vec![info.clone(), info],
         },
-        ServerMessage::Bans(vec![BanInfo { uid: "a".into(), name: "b".into() }]),
+        ServerMessage::Bans(vec![BanInfo {
+            uid: "a".into(),
+            name: "b".into(),
+            by: "c".into(),
+            reason: "d".into(),
+            until: Some(5),
+        }]),
     ];
     let samples: Vec<_> = client.iter().map(encoded).chain(server.iter().map(encoded)).collect();
     storm(&samples, |bytes, _| {
@@ -128,13 +136,13 @@ fn voice() {
         .map(|n| {
             let mut seal = |n| talker.seal(n, false, b"a frame of voice", now).unwrap();
             let previous = Some(seal(2 * n));
-            VoicePacket { last: false, frame: seal(2 * n + 1), previous }.encode()
+            VoicePacket { stream: 0, last: false, frame: seal(2 * n + 1), previous }.encode()
         })
         .collect();
     let genuine: Vec<_> = samples.iter().map(|s| VoicePacket::decode(s).unwrap()).collect();
     let genuine: Vec<_> = genuine.into_iter().flat_map(|p| [Some(p.frame), p.previous]).flatten().collect();
     storm(&samples, |bytes, _| {
-        if let Some((full, slim)) = RelayedVoice::wrap(7, bytes) {
+        if let Some(Wrapped { full, slim, .. }) = RelayedVoice::wrap(7, bytes) {
             assert!(RelayedVoice::decode(&slim).is_some());
             let packet = RelayedVoice::decode(&full).unwrap().packet;
             if listener.open(packet.last, &packet.frame).is_some() {

@@ -26,8 +26,14 @@ async fn main() -> Result<(), Error> {
     let server = Server::start(&config, cert, key)?;
     println!("Manpack server is listening on UDP {}", server.address());
     println!("Fingerprint: {}", spaced(server.fingerprint()));
-    if config.password.is_empty() {
+    if config.password.is_empty() && config.password_key.is_empty() {
         println!("There is no password, so anyone who finds the server can join.");
+    }
+    if let Some(key) = server.admin_key() {
+        println!(
+            "Nobody is an admin yet. To become one, join with the app, open the server menu, choose \"Use admin key\" and \
+             enter:\n\n{key}\n"
+        );
     }
     println!("Press Ctrl+C to stop.");
     let (stop, stopped) = oneshot::channel();

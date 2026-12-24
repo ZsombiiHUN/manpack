@@ -1,14 +1,18 @@
 //! State shared by the window, the network, the audio thread and the plugins.
 
 use crate::crypto::VoiceCrypto;
+use crate::cue::{Cue, Kind};
+use crate::hotkey::Chooser;
 use crate::jitter::Frame;
 use crate::plugin::Task;
-use crate::settings::{MicMode, Profile, Settings};
+use crate::settings::{MAX_RELEASE_DELAY, MicMode, Profile, Settings};
+use crate::whisper::{OWN_WHISPERS, REPLY, WhisperTarget};
 use manpack_proto::*;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, mpsc};
 use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 use tokio::sync::mpsc::UnboundedSender;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -35,6 +39,14 @@ pub enum Connection {
 pub struct Client {
     pub info: ClientInfo,
     pub talking: bool,
+    /// What they say is not for the channel
+    pub whispering: bool,
+}
+
+impl From<ClientInfo> for Client {
+    fn from(info: ClientInfo) -> Self {
+        Self { info, talking: false, whispering: false }
+    }
 }
 
 /// What the window shows and plugins ask about.
@@ -42,12 +54,12 @@ pub struct Client {
 pub struct Model {
     pub connection: Connection,
     pub own_id: ClientId,
-    pub server_name: String,
+    pub server: ServerInfo,
     pub server_uid: String,
     /// For admins, once asked for
     pub bans: Vec<BanInfo>,
-    /// Whether users may make channels here
-    pub may_create_channels: bool,
+    /// For those who may give roles, once asked for
+    pub people: Vec<PersonInfo>,
     pub channels: Vec<ChannelInfo>,
     pub clients: BTreeMap<ClientId, Client>,
 }
@@ -58,8 +70,31 @@ impl Model {
         self.channels.iter().find(|c| c.id == own.info.channel)
     }
 
-    pub fn is_admin(&self) -> bool {
-        self.clients.get(&self.own_id).is_some_and(|c| c.info.admin)
+    pub fn own(&self) -> Option<&ClientInfo> {
+        self.clients.get(&self.own_id).map(|c| &c.info)
+    }
+
+    pub fn may(&self, right: Rights) -> bool {
+        self.own().is_some_and(|c| self.server.rights(c.role).has(right))
+    }
+
+    /// Whether we may do something to somebody that needs a higher role than theirs
+    pub fn may_to(&self, right: Rights, other: &ClientInfo) -> bool {
+        self.may(right) && self.own().is_some_and(|c| self.server.outranks(c.role, other.role))
+    }
+
+    /// Why nobody hears us in this channel
+    pub fn speechless(&self) -> Option<&'static str> {
+        let (own, channel) = (self.own()?, self.own_channel()?);
+        if own.silenced {
+            Some("Muted for everyone")
+        } else if channel.away {
+            Some("Nobody can talk here")
+        } else if !self.server.reaches(own.role, channel.speak_from) {
+            Some("You can only listen here")
+        } else {
+            None
+        }
     }
 
     pub fn others_in_own_channel(&self) -> Vec<ClientId> {
@@ -71,9 +106,10 @@ impl Model {
     /// Every channel below its parent, with its depth.
     pub fn channel_tree(&self) -> Vec<(usize, &ChannelInfo)> {
         let mut children: BTreeMap<ChannelId, Vec<&ChannelInfo>> = BTreeMap::new();
-        for channel in self.channels.iter().rev() {
+        for channel in &self.channels {
             children.entry(channel.parent).or_default().push(channel);
         }
+        children.values_mut().for_each(|c| c.sort_by_key(|c| std::cmp::Reverse((c.position, c.id))));
         let mut tree = Vec::with_capacity(self.channels.len());
         // Last one first
         let mut waiting: Vec<_> = children.remove(&0).unwrap_or_default().into_iter().map(|c| (0, c)).collect();
@@ -91,6 +127,12 @@ pub struct Controls {
     pub mic_muted: AtomicBool,
     pub deafened: AtomicBool,
     pub push_to_talk: AtomicBool,
+    /// The stream of the whisper key that is held, or 0
+    pub whisper: AtomicU8,
+    /// How many people hear each whisper
+    whisper_reach: [AtomicU32; WHISPERS as usize],
+    /// The user has not touched the PC for as long as the server wants to know
+    away: AtomicBool,
     /// Plays the processed microphone back to the user
     pub mic_test: AtomicBool,
     /// Changed whenever the audio devices must be opened again
@@ -98,6 +140,8 @@ pub struct Controls {
     mic_db: AtomicU32,
     speech: AtomicU32,
     pub transmitting: AtomicBool,
+    /// It goes to people and not to the channel
+    pub whispering: AtomicBool,
     /// The user's own push-to-talk or voice activation is open, whatever plugins hold open
     pub user_talking: AtomicBool,
 }
@@ -123,11 +167,19 @@ pub struct AudioView {
     pub own_id: ClientId,
     pub bitrate: i32,
     pub muted: HashSet<ClientId>,
+    /// By the user, who does not want to hear them whisper either
+    pub unwanted: HashSet<ClientId>,
+    /// Nobody would hear us in the channel
+    pub speechless: bool,
+    /// The others get quieter while one of these talks
+    pub priority: HashSet<ClientId>,
     /// Linear gain; 1 if missing
     pub gains: HashMap<ClientId, f32>,
     pub echo_cancellation: bool,
     pub mic: crate::dsp::MicOptions,
     pub mic_mode: MicMode,
+    /// How many blocks push-to-talk goes on after the key was let go
+    pub release_blocks: u32,
     /// By a plugin
     pub mic_blocked: bool,
     pub mic_open: bool,
@@ -141,6 +193,8 @@ pub struct PluginWishes {
     pub muted: HashSet<ClientId>,
     pub mic_blocked: bool,
     pub mic_open: bool,
+    /// Its game is running
+    pub in_game: bool,
     pub data: String,
 }
 
@@ -161,6 +215,8 @@ pub enum AudioEvent {
     Reset,
     /// Stereo, 48 kHz
     Sound(Vec<f32>),
+    /// The same, but one of our own, which plugins do not change and which is heard even with the sound off
+    Cue(Vec<f32>),
 }
 
 pub struct Shared {
@@ -173,11 +229,26 @@ pub struct Shared {
     view: RwLock<Arc<AudioView>>,
     wishes: Mutex<BTreeMap<String, PluginWishes>>,
     link: Mutex<Option<Link>>,
+    /// Whose voices the server knows that we do not want. Locked before all others.
+    refused: Mutex<HashSet<ClientId>>,
+    pub chooser: Chooser,
+    /// Whoever whispered to us last
+    whispered: Mutex<Option<ClientId>>,
+    /// Somebody may have become a listener of our whispers, or no longer be one
+    pub whispers_changed: Notify,
     log: Mutex<VecDeque<String>>,
     notice: Mutex<Option<(Instant, String)>>,
     pub audio: mpsc::Sender<AudioEvent>,
     pub plugin_tasks: mpsc::Sender<Task>,
     pub repaint: OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+/// What to do with a password that somebody may have typed
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PasswordChange {
+    Keep,
+    /// Empty for none
+    Set(String),
 }
 
 const NOTICE_TIME: Duration = Duration::from_secs(6);
@@ -218,6 +289,10 @@ impl Shared {
             view,
             wishes: Mutex::default(),
             link: Mutex::new(None),
+            refused: Mutex::default(),
+            chooser: Chooser::default(),
+            whispered: Mutex::default(),
+            whispers_changed: Notify::new(),
             log: Mutex::default(),
             notice: Mutex::default(),
             audio,
@@ -272,25 +347,37 @@ impl Shared {
     pub fn change_model<T>(&self, change: impl FnOnce(&mut Model) -> T) -> T {
         let result = change(Arc::make_mut(&mut lock(&self.model)));
         self.refresh_view();
+        self.whispers_changed.notify_one();
         self.repaint();
         result
     }
 
     /// Cheaper than `change_model`, for the audio thread, which calls it only when something changed.
     /// False if there is no such client.
-    pub fn set_talking(&self, client: ClientId, talking: bool) -> bool {
+    pub fn set_talking(&self, client: ClientId, talking: bool, whisper: bool) -> bool {
         let mut model = lock(&self.model);
-        match model.clients.get(&client) {
+        let own = client == model.own_id;
+        let whispering = talking && whisper;
+        let before = match model.clients.get(&client) {
             None => return false,
-            Some(c) if c.talking == talking => return true,
-            Some(_) => {}
-        }
+            Some(c) if (c.talking, c.whispering) == (talking, whispering) => return true,
+            Some(c) => c.talking && !c.whispering,
+        };
         if let Some(c) = Arc::make_mut(&mut model).clients.get_mut(&client) {
-            c.talking = talking;
+            (c.talking, c.whispering) = (talking, whispering);
         }
         drop(model);
         self.repaint();
-        let _ = self.plugin_tasks.send(Task::Talking(client, talking));
+        if whispering && !own {
+            *lock(&self.whispered) = Some(client);
+            self.whispers_changed.notify_one();
+            self.cue(Cue::Whisper);
+        }
+        // Plugins work with what is said in the channel
+        let after = talking && !whispering;
+        if before != after {
+            let _ = self.plugin_tasks.send(Task::Talking(client, after));
+        }
         true
     }
 
@@ -316,6 +403,13 @@ impl Shared {
         }
         self.unsaved.store(true, Relaxed);
         self.refresh_view();
+        if before.muted_people != after.muted_people {
+            self.tell_mutes();
+        }
+        if before.accept_whispers != after.accept_whispers {
+            self.send_status();
+        }
+        self.whispers_changed.notify_one();
     }
 
     /// Writes changed settings to disk. Separate from changing them, because a slider changes them often.
@@ -343,7 +437,10 @@ impl Shared {
     // ------------------------------------------------------------ connection
 
     pub fn set_link(&self, link: Option<Link>) {
+        let mut refused = lock(&self.refused);
+        refused.clear();
         *lock(&self.link) = link;
+        *lock(&self.whispered) = None;
     }
 
     /// False while offline.
@@ -352,10 +449,10 @@ impl Shared {
     }
 
     /// Encrypts and sends one Opus frame of our own voice. `first` starts a transmission.
-    pub fn send_voice(&self, sequence: u32, first: bool, last: bool, opus: &[u8]) {
+    pub fn send_voice(&self, stream: u8, sequence: u32, first: bool, last: bool, opus: &[u8]) {
         if let Some(link) = &*lock(&self.link) {
             // Lost voice is not worth reporting
-            if let Some(packet) = link.crypto.seal(sequence, first, last, opus) {
+            if let Some(packet) = link.crypto.seal(stream, sequence, first, last, opus) {
                 let _ = link.connection.send_datagram(packet.encode().into());
             }
         }
@@ -384,6 +481,19 @@ impl Shared {
         self.send_with_password(password, move |password, _| ClientMessage::CreateChannel { parent, name, password });
     }
 
+    pub fn change_with_password(
+        &self,
+        password: PasswordChange,
+        message: impl FnOnce(NewPassword) -> ClientMessage + Send + 'static,
+    ) {
+        match password {
+            PasswordChange::Keep => drop(self.send(message(NewPassword::Keep))),
+            PasswordChange::Set(password) => self.send_with_password(&password, move |key, _| {
+                message(key.map_or(NewPassword::Remove, NewPassword::Set))
+            }),
+        }
+    }
+
     /// Working on a password takes a moment, and neither the window nor a plugin may wait for it.
     fn send_with_password(
         &self,
@@ -408,11 +518,84 @@ impl Shared {
         }
     }
 
+    pub fn set_mic_muted(&self, muted: bool) {
+        if self.controls.mic_muted.swap(muted, Relaxed) != muted {
+            self.cue(if muted { Cue::MicOff } else { Cue::MicOn });
+            self.send_status();
+            self.repaint();
+        }
+    }
+
+    pub fn set_deafened(&self, deafened: bool) {
+        if self.controls.deafened.swap(deafened, Relaxed) != deafened {
+            self.cue(if deafened { Cue::SoundOff } else { Cue::SoundOn });
+            self.send_status();
+            self.repaint();
+        }
+    }
+
+    /// Plays a sound for something that happened, if the user wants it.
+    pub fn cue(&self, cue: Cue) {
+        let cues = self.with_settings(|s| s.cues.clone());
+        let wanted = match cue.kind() {
+            Kind::People => cues.people && !(cues.quiet_in_game && self.in_game()),
+            Kind::Own => cues.own,
+            Kind::Talking => cues.talking,
+        };
+        if wanted {
+            let _ = self.audio.send(AudioEvent::Cue(cue.sound(cues.volume_db)));
+        }
+    }
+
+    /// A plugin says that its game is running.
+    pub fn in_game(&self) -> bool {
+        lock(&self.wishes).values().any(|w| w.in_game)
+    }
+
     pub fn send_status(&self) {
-        self.send(ClientMessage::SetStatus {
+        self.send(ClientMessage::SetStatus(Status {
             mic_muted: self.controls.mic_muted.load(Relaxed),
             deafened: self.controls.deafened.load(Relaxed),
-        });
+            away: self.controls.away.load(Relaxed),
+            whispers: self.with_settings(|s| s.accept_whispers),
+        }));
+    }
+
+    /// Tells the server when the user leaves the PC and returns, if it wants to know.
+    pub fn set_idle(&self, time: Duration) {
+        let limit = self.with_model(|m| u64::from(m.server.away_minutes) * 60);
+        let away = limit > 0 && time.as_secs() >= limit;
+        if self.controls.away.swap(away, Relaxed) != away {
+            self.send_status();
+        }
+    }
+
+    /// Who should hear each whisper now
+    pub fn whisper_listeners(&self) -> Vec<(u8, BTreeSet<ClientId>)> {
+        let model = self.model();
+        let whispers = self.with_settings(|s| s.whispers.clone());
+        let mut targets: Vec<_> =
+            whispers.into_iter().take(OWN_WHISPERS).zip(1..).map(|(w, n)| (n, w.targets)).collect();
+        // Those that were removed
+        targets.extend((targets.len() as u8 + 1..REPLY).map(|n| (n, Vec::new())));
+        let last = *lock(&self.whispered);
+        let person = |c: &Client| WhisperTarget::Person { uid: c.info.uid.clone(), name: String::new() };
+        targets.push((REPLY, last.and_then(|id| model.clients.get(&id)).map(person).into_iter().collect()));
+        let found: Vec<_> = targets.into_iter().map(|(n, t)| (n, model.whisper_listeners(&t))).collect();
+        for (n, listeners) in &found {
+            self.controls.whisper_reach[usize::from(n - 1)].store(listeners.len() as u32, Relaxed);
+        }
+        found
+    }
+
+    /// How many people hear this whisper
+    pub fn whisper_reach(&self, stream: u8) -> u32 {
+        self.controls.whisper_reach.get(usize::from(stream).wrapping_sub(1)).map_or(0, |n| n.load(Relaxed))
+    }
+
+    /// Whoever an answer goes to
+    pub fn last_whisper(&self) -> Option<ClientId> {
+        *lock(&self.whispered)
     }
 
     // ------------------------------------------------------------ plugins
@@ -421,9 +604,9 @@ impl Shared {
     pub fn with_wishes<T>(&self, plugin: &str, change: impl FnOnce(&mut PluginWishes) -> T) -> T {
         let mut wishes = lock(&self.wishes);
         let entry = wishes.entry(plugin.to_owned()).or_default();
-        let before = (entry.mic_blocked, entry.mic_open);
+        let before = (entry.mic_blocked, entry.mic_open, entry.in_game);
         let result = change(entry);
-        let changed = before != (entry.mic_blocked, entry.mic_open);
+        let changed = before != (entry.mic_blocked, entry.mic_open, entry.in_game);
         drop(wishes);
         if changed {
             self.refresh_view();
@@ -431,12 +614,15 @@ impl Shared {
         result
     }
 
+    /// By a plugin, or by the user
     fn all_muted(&self) -> HashSet<ClientId> {
-        lock(&self.wishes).values().flat_map(|w| w.muted.iter().copied()).collect()
+        let model = self.model();
+        let people = self.with_settings(|s| s.muted_people.clone());
+        let by_user = model.clients.values().filter(|c| people.contains(&c.info.uid)).map(|c| c.info.id);
+        by_user.chain(lock(&self.wishes).values().flat_map(|w| w.muted.iter().copied())).collect()
     }
 
     pub fn set_muted(&self, plugin: &str, clients: &[ClientId], muted: bool) {
-        let before = self.all_muted();
         self.with_wishes(plugin, |w| {
             for client in clients {
                 if muted {
@@ -446,26 +632,32 @@ impl Shared {
                 }
             }
         });
-        self.tell_mutes(&before);
+        self.tell_mutes();
     }
 
-    fn tell_mutes(&self, before: &HashSet<ClientId>) {
+    /// Asks the server for exactly the voices that we want to hear.
+    pub fn tell_mutes(&self) {
+        // Kept until the end, so that two changes at once reach the server in the right order
+        let mut refused = lock(&self.refused);
         let after = self.all_muted();
-        for (changed, muted) in [(&after - before, true), (before - &after, false)] {
-            if !changed.is_empty() {
-                self.send(ClientMessage::MuteClients { clients: changed.into_iter().collect(), muted });
+        let mut changed = false;
+        for (clients, muted) in [(&after - &refused, true), (&*refused - &after, false)] {
+            if !clients.is_empty() {
+                changed = true;
+                self.send(ClientMessage::MuteClients { clients: clients.into_iter().collect(), muted });
             }
         }
-        if after != *before {
+        *refused = after;
+        drop(refused);
+        if changed {
             self.refresh_view();
         }
     }
 
     /// After a plugin is gone, nothing it asked for may stay behind.
     pub fn drop_wishes(&self, plugin: &str) {
-        let before = self.all_muted();
         let had = lock(&self.wishes).remove(plugin);
-        self.tell_mutes(&before);
+        self.tell_mutes();
         // It may have held the microphone
         self.refresh_view();
         if had.is_some_and(|w| !w.data.is_empty()) {
@@ -479,6 +671,9 @@ impl Shared {
     }
 
     pub fn forget_client(&self, client: ClientId) {
+        // Somebody else may get this number
+        lock(&self.refused).remove(&client);
+        lock(&self.whispered).take_if(|c| *c == client);
         lock(&self.wishes).values_mut().for_each(|w| {
             w.muted.remove(&client);
         });
@@ -491,11 +686,24 @@ impl Shared {
 }
 
 fn build_view(model: &Model, settings: &Settings, wishes: &BTreeMap<String, PluginWishes>) -> AudioView {
+    let own_channel = model.own_channel();
+    let unwanted: HashSet<ClientId> =
+        model.clients.values().filter(|c| settings.muted_people.contains(&c.info.uid)).map(|c| c.info.id).collect();
+    let in_game = wishes.values().any(|w| w.in_game);
     AudioView {
         online: model.connection == Connection::Online,
         own_id: model.own_id,
-        bitrate: model.own_channel().map_or(48_000, |c| c.bitrate.clamp(16_000, 128_000) as i32),
-        muted: wishes.values().flat_map(|w| w.muted.iter().copied()).collect(),
+        bitrate: own_channel.map_or(48_000, |c| c.bitrate.clamp(16_000, 128_000) as i32),
+        muted: wishes.values().flat_map(|w| w.muted.iter().copied()).chain(unwanted.iter().copied()).collect(),
+        unwanted,
+        speechless: model.speechless().is_some(),
+        priority: model
+            .clients
+            .values()
+            // In a game, a plugin decides how loud everybody is
+            .filter(|c| !in_game && model.server.rights(c.info.role).has(Rights::PRIORITY))
+            .map(|c| c.info.id)
+            .collect(),
         gains: model
             .clients
             .iter()
@@ -507,7 +715,8 @@ fn build_view(model: &Model, settings: &Settings, wishes: &BTreeMap<String, Plug
             auto_gain: settings.auto_gain,
             gain_db: settings.mic_gain_db,
         },
-        mic_mode: settings.mic_mode,
+        mic_mode: if own_channel.is_some_and(|c| c.push_to_talk) { MicMode::PushToTalk } else { settings.mic_mode },
+        release_blocks: settings.release_delay.min(MAX_RELEASE_DELAY) / 10,
         mic_blocked: wishes.values().any(|w| w.mic_blocked),
         mic_open: wishes.values().any(|w| w.mic_open),
         voice_threshold: settings.voice_threshold,

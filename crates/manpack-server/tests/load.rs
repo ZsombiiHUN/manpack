@@ -61,7 +61,9 @@ async fn many_clients() {
         for (connection, _) in &clients[..talkers as usize] {
             let mut frame = vec![0; 80]; // 64 kbit/s
             frame[..8].copy_from_slice(&(started.elapsed().as_micros() as u64).to_le_bytes());
-            connection.send_datagram(VoicePacket { last: false, frame, previous: None }.encode().into()).unwrap();
+            connection
+                .send_datagram(VoicePacket { stream: 0, last: false, frame, previous: None }.encode().into())
+                .unwrap();
         }
     }
     tokio::time::sleep(Duration::from_millis(500)).await;

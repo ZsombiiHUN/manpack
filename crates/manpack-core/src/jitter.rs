@@ -25,6 +25,8 @@ pub struct Frame {
     pub sequence: u32,
     /// The last frame of a transmission.
     pub last: bool,
+    /// Meant for us, not for the channel
+    pub whisper: bool,
     pub opus: Vec<u8>,
     /// The frame before this one, if it came along.
     pub previous: Option<Vec<u8>>,
@@ -78,7 +80,7 @@ impl JitterBuffer {
         if let Some(opus) = packet.previous.take() {
             let sequence = packet.sequence.wrapping_sub(1);
             if self.newest.is_some_and(|_| self.misses(sequence)) {
-                self.insert(Frame { sequence, last: false, opus, previous: None }, now);
+                self.insert(Frame { sequence, last: false, whisper: packet.whisper, opus, previous: None }, now);
             }
         }
         self.insert(packet, now);
@@ -193,7 +195,7 @@ mod tests {
     use super::*;
 
     fn packet(sequence: u32) -> Frame {
-        Frame { sequence, last: false, opus: vec![1], previous: None }
+        Frame { sequence, last: false, whisper: false, opus: vec![1], previous: None }
     }
 
     /// Small deterministic generator, 0 to 1

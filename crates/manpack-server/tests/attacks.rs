@@ -2,93 +2,13 @@
 //! everybody else from 127.0.0.2, as if they were two households.
 #![allow(clippy::unwrap_used, clippy::panic, reason = "a test or tool may fail loudly")]
 
+mod common;
+
+use common::*;
 use manpack_proto::*;
-use manpack_server::{Channel, Config, Server};
+use manpack_server::Channel;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
-
-const ATTACKER: &str = "127.0.0.1:0";
-const HONEST: &str = "127.0.0.2:0";
-
-fn start(change: impl FnOnce(&mut Config)) -> Server {
-    let mut config = Config { listen: "0.0.0.0:0".parse().unwrap(), ..Config::default() };
-    change(&mut config);
-    let (cert, key) = generate_certificate().unwrap();
-    Server::start(&config, cert, key).unwrap()
-}
-
-struct Peer {
-    id: ClientId,
-    connection: quinn::Connection,
-    binding: [u8; 32],
-    tx: quinn::SendStream,
-    rx: quinn::RecvStream,
-}
-
-async fn dial(server: &Server, from: &str) -> Result<quinn::Connection, quinn::ConnectionError> {
-    let mut endpoint = quinn::Endpoint::client(from.parse().unwrap()).unwrap();
-    endpoint.set_default_client_config(client_config().unwrap());
-    let to: SocketAddr = ([127, 0, 0, 1], server.address().port()).into();
-    endpoint.connect(to, "manpack").unwrap().await
-}
-
-/// The outer error: the server hung up without an answer.
-async fn login(server: &Server, from: &str, name: &str, password: &str) -> Result<Result<Peer, Reject>, String> {
-    let connection = dial(server, from).await.map_err(|e| e.to_string())?;
-    let binding = session_binding(&connection).unwrap();
-    let (mut tx, mut rx) = connection.open_bi().await.map_err(|e| e.to_string())?;
-    let identity = Identity::generate();
-    let voice_key = VoiceKeyPair::generate(&identity).unwrap().public().clone();
-    let password = PasswordKey::new(password, server.fingerprint());
-    let hello = identity.hello(name, password.as_ref(), &binding, voice_key);
-    send(&mut tx, &ClientMessage::Version(PROTOCOL_VERSION)).await.map_err(|e| e.to_string())?;
-    send(&mut tx, &ClientMessage::Hello(hello)).await.map_err(|e| e.to_string())?;
-    match recv(&mut rx, MAX_SERVER_MESSAGE).await.map_err(|e| e.to_string())? {
-        ServerMessage::Welcome { you, .. } => Ok(Ok(Peer { id: you, connection, binding, tx, rx })),
-        ServerMessage::Rejected(reason) => Ok(Err(reason)),
-        other => panic!("{other:?}"),
-    }
-}
-
-async fn join(server: &Server, from: &str, name: &str) -> Peer {
-    login(server, from, name, "").await.unwrap().unwrap()
-}
-
-impl Peer {
-    /// Counts the messages of one kind that arrive during `time`. Only once: the end may cut a message in two.
-    async fn count(mut self, time: Duration, wanted: impl Fn(&ServerMessage) -> bool) -> usize {
-        let mut count = 0;
-        let _ = tokio::time::timeout(time, async {
-            loop {
-                match recv::<ServerMessage>(&mut self.rx, MAX_SERVER_MESSAGE).await {
-                    Ok(message) => count += usize::from(wanted(&message)),
-                    Err(e) => break println!("cut off: {e}, {:?}", self.connection.close_reason()),
-                }
-            }
-        })
-        .await;
-        count
-    }
-
-    /// Sends the same thing again and again until the server hangs up or `time` is over.
-    fn flood(self, time: Duration, message: impl Fn(u32) -> ClientMessage + Send + Sync + 'static) {
-        let Self { connection, mut tx, mut rx, .. } = self;
-        tokio::spawn(async move { while recv::<ServerMessage>(&mut rx, MAX_SERVER_MESSAGE).await.is_ok() {} });
-        tokio::spawn(async move {
-            let _ = tokio::time::timeout(time, async {
-                for n in 0.. {
-                    if send(&mut tx, &message(n)).await.is_err() {
-                        break;
-                    }
-                    // As fast as an attacker who knows the server's old limit could go without being thrown out
-                    tokio::time::sleep(if n < 590 { Duration::ZERO } else { Duration::from_millis(6) }).await;
-                }
-            })
-            .await;
-            connection.close(0u32.into(), b"");
-        });
-    }
-}
 
 /// Another TLS stack than ours, or somebody in between, may not talk the server into anything weaker.
 #[tokio::test(flavor = "multi_thread")]
@@ -205,9 +125,10 @@ async fn expensive_messages_are_rationed() {
     let (victim, second) = (join(&server, HONEST, "Ann").await, join(&server, HONEST, "Bob").await);
     let id = victim.id;
     // Each one costs the victim two public key operations
-    join(&server, ATTACKER, "keys")
-        .await
-        .flood(Duration::from_secs(3), move |_| ClientMessage::ShareSecret(vec![(id, vec![7; 150]); 2]));
+    join(&server, ATTACKER, "keys").await.flood(Duration::from_secs(3), move |_| ClientMessage::ShareSecret {
+        stream: 0,
+        secrets: vec![(id, vec![7; 150]); 2],
+    });
     let keys = victim.count(Duration::from_secs(3), |m| matches!(m, ServerMessage::VoiceSecret { .. })).await;
     // Every time somebody comes or goes, everybody there makes new keys for everybody
     join(&server, ATTACKER, "hopper")
@@ -247,7 +168,7 @@ async fn voice_packets_cannot_carry_much_else() {
         let mut ticker = tokio::time::interval(Duration::from_millis(8));
         loop {
             ticker.tick().await;
-            let packet = VoicePacket { last: false, frame: vec![1; MAX_VOICE], previous: None };
+            let packet = VoicePacket { stream: 0, last: false, frame: vec![1; MAX_VOICE], previous: None };
             if attacker.connection.send_datagram(packet.encode().into()).is_err() {
                 break;
             }
