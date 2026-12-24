@@ -145,6 +145,10 @@ mod tests {
 
         // Larger than any QUIC packet, and from somebody who is gone when the answer comes
         for size in [1, 1200, 9000, 60_000] {
+            // Macs do not send such packets, unless their owner changes a setting
+            if cfg!(target_os = "macos") && size > 9216 {
+                continue;
+            }
             let stranger = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
             stranger.send_to(&vec![0xC5; size], address).unwrap();
         }

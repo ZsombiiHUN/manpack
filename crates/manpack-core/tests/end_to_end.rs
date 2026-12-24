@@ -251,19 +251,26 @@ fn delay_through_the_whole_chain_is_small() {
     b.connect(server.address);
     wait("both to see each other", || a.sees() == 2 && b.sees() == 2);
     std::thread::sleep(Duration::from_millis(500));
-    let mut delays = Vec::new();
+    let (mut delays, mut gaps) = (Vec::new(), Vec::new());
     for _ in 0..8 {
         b.heard.lock().unwrap().clear();
         let start = Instant::now();
         a.tone.store(true, Relaxed);
         std::thread::sleep(Duration::from_millis(250));
         a.tone.store(false, Relaxed);
-        let first = b.heard.lock().unwrap().iter().find(|h| h.1 > TONE / 2.0).expect("a tone").0;
+        let heard = b.heard.lock().unwrap().clone();
+        let first = heard.iter().find(|h| h.1 > TONE / 2.0).expect("a tone").0;
+        gaps.extend(heard.windows(2).map(|w| (w[1].0 - w[0].0).as_secs_f64() * 1000.0));
         delays.push((first - start).as_secs_f64() * 1000.0);
         std::thread::sleep(Duration::from_millis(250));
     }
     delays.sort_by(f64::total_cmp);
     println!("microphone block to speaker block, without devices: {delays:.0?} ms");
+    // How well this computer keeps time: the delay grows with it, on purpose
+    gaps.sort_by(f64::total_cmp);
+    let at = |share: usize| gaps[(gaps.len() - 1) * share / 100];
+    println!("between two blocks, 10 ms if in time: half {:.1}, 95 % {:.1}, longest {:.1} ms", at(50), at(95), at(100));
+    println!("client, delay in ms, counts: {}", b.stats.lock().unwrap());
     assert!(delays[4] < 60.0, "{delays:?}");
 }
 
