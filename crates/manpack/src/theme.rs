@@ -40,7 +40,8 @@ fn fonts() -> FontDefinitions {
     let icons = egui_phosphor::Variant::Fill.font_data().tweak(shift(0.0));
     fonts.font_data.insert("icons".into(), Arc::new(icons));
     let mut fallback = fonts.families[&FontFamily::Proportional].clone();
-    fallback.insert(0, "icons".into());
+    // Never first: the icon font has empty shapes for small letters
+    fallback.insert(1, "icons".into());
     let folder = std::env::var_os("WINDIR").map(|w| std::path::Path::new(&w).join("Fonts"));
     for (family, file) in [(FontFamily::Proportional, "segoeui.ttf"), (FontFamily::Name(BOLD.into()), "seguisb.ttf")] {
         let mut names = fallback.clone();

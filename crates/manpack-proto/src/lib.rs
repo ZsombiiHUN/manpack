@@ -14,6 +14,7 @@ mod invite;
 mod message;
 mod roles;
 mod sframe;
+mod socket;
 mod text;
 mod tls;
 mod voice;
@@ -24,6 +25,7 @@ pub use identity::{Identity, PasswordKey, random_key, uid, verify_hello, verify_
 pub use invite::{Invite, spaced};
 pub use message::*;
 pub use roles::{ROLE_ICONS, Rights, RoleId, RoleInfo};
+pub use socket::{client_endpoint, server_endpoint};
 pub use text::{nickname, same_name, tidy};
 pub use tls::{
     client_config, fingerprint, generate_certificate, hex, peer_fingerprint, server_config, session_binding, unhex,

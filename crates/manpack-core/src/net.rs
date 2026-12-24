@@ -126,8 +126,8 @@ async fn dial(address: &str) -> Result<quinn::Connection, Failure> {
         targets.extend(tokio::net::lookup_host((host.as_str(), *port)).await.into_iter().flatten());
     }
     // One socket for both IP versions, unless this PC has no IPv6
-    let mut endpoint = quinn::Endpoint::client((Ipv6Addr::UNSPECIFIED, 0).into())
-        .or_else(|_| quinn::Endpoint::client((Ipv4Addr::UNSPECIFIED, 0).into()))
+    let mut endpoint = client_endpoint((Ipv6Addr::UNSPECIFIED, 0).into())
+        .or_else(|_| client_endpoint((Ipv4Addr::UNSPECIFIED, 0).into()))
         .map_err(temporary)?;
     endpoint.set_default_client_config(client_config().map_err(temporary)?);
     let mut error = format!("cannot find a server called {host}");
