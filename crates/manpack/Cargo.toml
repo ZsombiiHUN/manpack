@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-eframe = "0.38"
+eframe = { version = "0.38", features = ["glow"] }
 egui-phosphor = { version = "0.15", default-features = false, features = ["fill"] }
 raw-window-handle = "0.6"
 manpack-core.workspace = true
