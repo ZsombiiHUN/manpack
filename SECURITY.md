@@ -30,7 +30,11 @@ pieces fit together. That is in `crates/manpack-proto/src`.
 - **From people on the network:** everything. On the first visit to a server the app has no way to know its certificate,
   and remembers the one it gets, unless you join with an invite link, which contains the right fingerprint.
   Without one, compare the fingerprint that the server prints if that matters.
-- **From the server:** what is said. It cannot listen, forge a voice, or play an old recording as if it were live.
+- **From the server:** what is said, in a channel or whispered. Each whisper has keys of its own, which only the people
+  it is for receive. It cannot listen, forge a voice, or play an old recording as if it were live.
+- **From people below a role:** the server does not tell them that a hidden channel exists or who is in it, checks every
+  right itself, and lets nobody give or change what they do not have.
+- **From web pages:** an invite link that is clicked can only fill in a server, and the app asks before it joins.
 - **From other players:** the server limits what one player and one internet connection can use up, slows floods down,
   and refuses names that only look like somebody else's.
 
@@ -38,7 +42,8 @@ pieces fit together. That is in `crates/manpack-proto/src`.
 
 - An invite link contains the password: whoever gets it can join. Change the password to make old links useless.
 - While it runs, the server asks the router to open its port to the internet (`open_port`). Give it a password.
-- The server sees who is in which channel and who talks when, and reads plugin messages. It could introduce a stranger
+- The admin key that a new server shows makes an admin of the first who uses it. It works once.
+- The server sees who is in which channel, who talks when and who whispers to whom, and reads plugin messages. It could introduce a stranger
   under a familiar name; compare user IDs.
 - Somebody in the channel who works together with the server could imitate a voice there, because all listeners hold the
   talker's key. SFrame has this property by design.
@@ -50,4 +55,5 @@ pieces fit together. That is in `crates/manpack-proto/src`.
 ## Tests
 
 `crates/manpack-server/tests/attacks.rs` attacks a real server, and `crates/manpack-proto/tests/hostile_bytes.rs` feeds
-everything that reads foreign bytes with millions of damaged messages. Both run on every change.
+everything that reads foreign bytes with millions of damaged messages. `crates/manpack-server/tests/rights.rs`
+tries out what each role must not do and see, also with random changes. All run on every change.

@@ -1,3 +1,4 @@
+use crate::links::Request;
 use crate::server_page::{self, ServerPage, role_choice};
 use crate::settings_page::SettingsPage;
 use crate::talk_window::TalkWindow;
@@ -17,6 +18,7 @@ use manpack_core::{Client, Connection, Manpack, Model, PasswordChange, file_name
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 /// How long a name shows when its owner last spoke
@@ -61,6 +63,8 @@ enum Dialog {
     },
     AdminKey(String),
     Welcome,
+    /// Somebody clicked this
+    Join(Invite),
     NewPlugin(PathBuf),
 }
 
@@ -94,6 +98,8 @@ pub struct App {
     password: String,
     /// The invite that the address and the password come from
     invite: Option<Invite>,
+    /// From other copies that were started, for example by clicking an invite
+    requests: Receiver<Request>,
     /// When an invite was last copied
     copied: Option<Instant>,
     settings: SettingsPage,
@@ -112,7 +118,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(ctx: &egui::Context, manpack: Manpack, connect_to: Option<&str>) -> Self {
+    pub fn new(ctx: &egui::Context, manpack: Manpack, connect_to: Option<&str>, requests: Receiver<Request>) -> Self {
         theme::apply(ctx);
         let ctx = ctx.clone();
         let _ = manpack.shared.repaint.set(Box::new(move || ctx.request_repaint()));
@@ -134,6 +140,7 @@ impl App {
             address: last.address,
             password: last.password,
             invite,
+            requests,
             copied: None,
             manpack,
             settings: SettingsPage::default(),
@@ -845,6 +852,7 @@ impl App {
 
     fn dialog_window(&mut self, ctx: &egui::Context, model: &Model) {
         let Some(dialog) = &mut self.dialog else { return };
+        let mut join = None;
         // Some(true) to go on, Some(false) to give up
         let mut answer = None;
         let shown = egui::Modal::new(egui::Id::unique("dialog")).show(ctx, |ui| {
@@ -916,6 +924,17 @@ impl App {
                     }
                     (!key.trim().is_empty(), "Use the key")
                 }
+                Dialog::Join(invite) => {
+                    ui.heading("Join this server?");
+                    ui.label(&invite.address);
+                    let elsewhere = model.connection != Connection::Offline
+                        && !matches!(model.connection, Connection::Failed(_) | Connection::Untrusted { .. });
+                    ui.label(dim(match elsewhere {
+                        true => "You clicked an invite. Joining takes you off the server where you are now.",
+                        false => "You clicked an invite. People there will see your name and hear you when you talk.",
+                    }));
+                    (true, "Join")
+                }
                 Dialog::Welcome => {
                     ui.heading(&model.server.name);
                     egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| ui.label(&model.server.welcome));
@@ -959,6 +978,7 @@ impl App {
                 }
                 Dialog::AdminKey(key) => self.manpack.use_admin_key(key),
                 Dialog::Welcome => {}
+                Dialog::Join(invite) => join = Some(invite.clone()),
                 Dialog::NewPlugin(path) => self.manpack.switch_plugin(path, true),
             }
         }
@@ -972,6 +992,16 @@ impl App {
         }
         if answer.is_some() || shown.should_close() {
             self.dialog = None;
+        }
+        if let Some(invite) = join {
+            self.address.clone_from(&invite.address);
+            self.password.clone_from(&invite.password);
+            self.invite = Some(invite);
+            // Without a name yet, the page asks for one first
+            if self.problem().is_none() {
+                self.settings.close();
+                self.connect();
+            }
         }
     }
 }
@@ -1087,6 +1117,13 @@ impl App {
     /// Everything in the window
     pub fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        while let Ok(request) = self.requests.try_recv() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            if let Request::Join(invite) = request {
+                self.dialog = Some(Dialog::Join(invite));
+            }
+        }
         let model = self.manpack.shared.model();
         let online = model.connection == Connection::Online;
         if online && !self.remembered {
@@ -1141,7 +1178,7 @@ impl App {
             });
         }
         if !online {
-            if !matches!(self.dialog, Some(Dialog::NewPlugin(_))) {
+            if !matches!(self.dialog, Some(Dialog::NewPlugin(_) | Dialog::Join(_))) {
                 self.dialog = None;
             }
             self.folded.clear();

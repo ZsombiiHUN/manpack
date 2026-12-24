@@ -9,17 +9,17 @@ license.workspace = true
 eframe = { version = "0.38", features = ["glow"] }
 egui-phosphor = { version = "0.15", default-features = false, features = ["fill"] }
 raw-window-handle = "0.6"
-manpack-core.workspace = true
+manpack-core = { workspace = true, features = ["devices"] }
 # The same version as in .config/dotnet-tools.json
 velopack = { version = "=1.2.161", features = ["public-utils"] }
 serde_json = "1"
+tokio.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_System_Pipes", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 manpack-server = { path = "../manpack-server" }
-tokio.workspace = true
 egui_kittest = { version = "0.38", features = ["wgpu", "snapshot"] }
 
 [target.'cfg(windows)'.build-dependencies]

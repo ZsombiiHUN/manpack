@@ -3,14 +3,15 @@
 #![allow(clippy::unwrap_used, clippy::panic, reason = "a test may fail loudly")]
 
 use crate::app::App;
+use crate::links::Request;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use manpack_core::proto::{ClientId, Rights, generate_certificate};
+use manpack_core::proto::{ClientId, Invite, Rights, generate_certificate};
 use manpack_core::settings::Profile;
 use manpack_core::{Connection, Manpack, Model};
 use manpack_server::{Channel, Config, Server};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 struct Folder(PathBuf);
@@ -32,6 +33,8 @@ impl Drop for Folder {
 struct Window {
     harness: Harness<'static, App>,
     shared: Arc<manpack_core::Shared>,
+    /// As if another copy had been started
+    requests: mpsc::Sender<Request>,
 }
 
 impl Window {
@@ -39,7 +42,8 @@ impl Window {
         let (manpack, _engine) = Manpack::without_devices(Profile::open(&folder.0).unwrap()).unwrap();
         let shared = manpack.shared.clone();
         let ctx = eframe::egui::Context::default();
-        let app = App::new(&ctx, manpack, None);
+        let (requests, received) = mpsc::channel();
+        let app = App::new(&ctx, manpack, None, received);
         let mut harness =
             Harness::builder().with_size([460.0, 700.0]).with_pixels_per_point(1.5).with_max_steps(8).build_ui_state(
                 |ui, app: &mut App| {
@@ -53,7 +57,7 @@ impl Window {
                 app,
             );
         harness.run_steps(3);
-        Self { harness, shared }
+        Self { harness, shared, requests }
     }
 
     fn settle(&mut self) {
@@ -235,6 +239,20 @@ fn from_the_first_start_to_running_a_server() {
     ann.shot("17-settings-keys");
     ann.click("Back");
     ann.shot("18-end");
+
+    // An invite that somebody clicked asks first, and can be refused
+    let address = ann.shared.with_settings(|s| s.last_server.address.clone());
+    let invite = Invite { address, password: "door".into(), fingerprint: server.fingerprint().to_owned() };
+    ann.requests.send(Request::Join(invite.clone())).unwrap();
+    ann.settle();
+    ann.shot("19-clicked-invite");
+    ann.click("Cancel");
+    assert!(ann.shared.with_model(|m| m.connection == Connection::Online));
+    ann.click("Leave");
+    ann.until_model("being offline", |m| m.connection == Connection::Offline);
+    ann.requests.send(Request::Join(invite)).unwrap();
+    ann.click("Join");
+    ann.until_model("the server again", |m| m.connection == Connection::Online && m.may(Rights::SERVER));
     drop(ann);
     drop(others);
     runtime.block_on(server.stop());

@@ -18,7 +18,7 @@ $out = "$PSScriptRoot\target\releases"
 $staging = "$PSScriptRoot\target\staging"
 if (Test-Path "$out\Manpack-$version-full.nupkg") { throw "Version $version was built before: raise it in Cargo.toml" }
 
-Invoke-Tool cargo @('build', '--release', '--locked', '-p', 'manpack', '-p', 'manpack-server')
+Invoke-Tool cargo @('build', '--release', '--locked', '-p', 'manpack', '-p', 'manpack-server', '-p', 'manpack-headless')
 Invoke-Tool cargo @('build', '--release', '--locked', '-p', 'manpack-proto', '--example', 'sign_update')
 if (Test-Path $staging) { Remove-Item -Recurse -Force $staging }
 New-Item -ItemType Directory -Force "$staging\app", "$staging\server", $out, (Split-Path $Key) | Out-Null
@@ -40,7 +40,7 @@ foreach ($folder in "$staging\app", "$staging\server") {
     Copy-Item LICENSE "$folder\LICENSE.txt"
 }
 Copy-Item target\release\manpack.exe "$staging\app"
-Copy-Item target\release\manpack-server.exe "$staging\server"
+Copy-Item target\release\manpack-server.exe, target\release\manpack-headless.exe "$staging\server"
 Compress-Archive "$staging\server\*" "$out\manpack-server-$version-windows.zip" -Force
 
 Invoke-Tool dotnet @('tool', 'restore')
@@ -55,4 +55,4 @@ if (-not $source.Contains(($public -replace '\s', '').Trim('[', ']'))) {
     Write-Warning "This key is not the PUBLIC_KEY in crates\manpack\src\updates.rs, so the app will refuse the update: $public"
 }
 Get-ChildItem $out | Select-Object Name, Length | Format-Table
-"Put these on GitHub as release v${version}: the installer, the .zip, this version's .nupkg files, releases.win.json and its .sig"
+"Put these on GitHub as release v${version}: the installer, the .zip, the .deb files from this commit's GitHub run, this version's .nupkg files, releases.win.json and its .sig"

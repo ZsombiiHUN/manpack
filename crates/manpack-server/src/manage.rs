@@ -2,6 +2,7 @@
 
 use crate::bans::{Ban, household};
 use crate::config::{Channel as ChannelConfig, Config, Person as PersonConfig, Role};
+use crate::output::log;
 use crate::state::{Password, Person, State};
 use manpack_proto::*;
 use std::collections::{BTreeMap, HashSet};
@@ -88,7 +89,7 @@ impl State {
         self.tell_about(target.channel, ServerMessage::ClientStatus { client, status, silenced });
         let what = if silenced { "muted you for everyone" } else { "lets everyone hear you again" };
         self.notice(client, &format!("{} {what}.", by.name));
-        println!("{} {} {}", by.name, if silenced { "muted" } else { "unmuted" }, target.name);
+        log(format!("{} {} {}", by.name, if silenced { "muted" } else { "unmuted" }, target.name));
         Ok(())
     }
 
@@ -97,7 +98,7 @@ impl State {
         if !reason.is_empty() {
             text = format!("{text}: {reason}");
         }
-        println!("{} ({}) was {text}", target.name, target.uid);
+        log(format!("{} ({}) was {text}", target.name, target.uid));
         if let Some(member) = self.members.get(&target.id) {
             member.session.connection.close(CLOSE_REMOVED.into(), text.as_bytes());
         }
@@ -133,7 +134,7 @@ impl State {
 
     pub fn unban(&mut self, id: ClientId, uid: &str) -> Answer {
         let by = self.allowed(id, Rights::BAN)?;
-        println!("{} lifted the ban of {uid:?}", by.name);
+        log(format!("{} lifted the ban of {uid:?}", by.name));
         self.bans.remove(uid);
         self.list_bans(id)
     }
@@ -175,7 +176,7 @@ impl State {
             self.reshape(|state| new = state.add_channel(info, secret).id);
             // Where nothing is hidden, nobody has heard of it yet
             self.announce(new);
-            println!("{} made the channel {name}", by.name);
+            log(format!("{} made the channel {name}", by.name));
             return self.save();
         };
         (info.temporary, info.position) = (old.temporary, old.position);
@@ -205,7 +206,7 @@ impl State {
             return Err("Newcomers need a channel that everybody can see.");
         }
         self.announce(channel);
-        println!("{} changed the channel {channel}", by.name);
+        log(format!("{} changed the channel {channel}", by.name));
         self.save()
     }
 
@@ -265,7 +266,7 @@ impl State {
             }
         }
         self.reshape(|_| {});
-        println!("{} removed the channel {name}", by.name);
+        log(format!("{} removed the channel {name}", by.name));
         self.save()
     }
 
@@ -308,7 +309,7 @@ impl State {
             ..info
         };
         self.broadcast(ServerMessage::Server(self.info.clone()));
-        println!("{} changed the server's settings", by.name);
+        log(format!("{} changed the server's settings", by.name));
         self.save()
     }
 
@@ -365,7 +366,7 @@ impl State {
         }
         self.reshape(|state| state.use_roles(roles));
         self.broadcast(ServerMessage::Server(self.info.clone()));
-        println!("{} changed the roles", by.name);
+        log(format!("{} changed the roles", by.name));
         self.save()
     }
 
@@ -431,7 +432,7 @@ impl State {
             return Err("You can give only roles below your own, to people with a lower role.");
         }
         self.give_role(uid, role)?;
-        println!("{} gave {uid} the role {role}", by.name);
+        log(format!("{} gave {uid} the role {role}", by.name));
         self.list_people(id)?;
         self.save()
     }
@@ -464,7 +465,7 @@ impl State {
         let Some(member) = self.members.get(&id).map(|m| m.info.clone()) else { return Ok(()) };
         self.admin_key = None;
         self.give_role(&member.uid, self.highest_role())?;
-        println!("{} ({}) used the admin key", member.name, member.uid);
+        log(format!("{} ({}) used the admin key", member.name, member.uid));
         self.save()
     }
 
@@ -533,7 +534,7 @@ impl State {
         let Some(path) = self.base.file.clone() else { return Ok(()) };
         let text = self.config().to_text();
         if std::fs::read_to_string(&path).is_ok_and(|now| now != self.file_text) {
-            eprintln!("{} was changed by hand, so changes from the app are not saved.", path.display());
+            log(format!("{} was changed by hand, so changes from the app are not saved.", path.display()));
             return Err(
                 "That works now, but it is not saved: somebody has changed the server's settings file since the \
                         server started. Restart the server first.",
@@ -544,7 +545,7 @@ impl State {
             .and_then(|()| std::fs::set_permissions(&temporary, std::fs::metadata(&path)?.permissions()))
             .and_then(|()| std::fs::rename(&temporary, &path));
         if let Err(e) = written {
-            eprintln!("Could not save {}: {e}", path.display());
+            log(format!("Could not save {}: {e}", path.display()));
             return Err("That works now, but the server could not save it. Its log says why.");
         }
         self.file_text = text;

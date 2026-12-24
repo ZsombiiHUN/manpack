@@ -1,0 +1,7 @@
+#!/bin/sh
+set -e
+#DEBHELPER#
+# The settings and the certificate stay, also with "purge": players know the server by its certificate.
+if [ "$1" = purge ] && [ -d /var/lib/private/manpack-server ]; then
+    echo "The server's settings and certificate are still in /var/lib/private/manpack-server."
+fi

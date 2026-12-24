@@ -58,14 +58,18 @@ pub struct SettingsPage {
 }
 
 impl SettingsPage {
+    /// Takes effect in `show`, which also ends the microphone test.
+    pub fn close(&mut self) {
+        self.closing = self.open;
+    }
+
     pub fn is_open(&self) -> bool {
         self.open
     }
 
-    /// Closing takes effect in `show`, which also ends the microphone test.
     pub fn toggle(&mut self) {
         if self.open {
-            self.closing = true;
+            self.close();
         } else {
             (self.open, self.fresh) = (true, true);
         }

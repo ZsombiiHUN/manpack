@@ -3,14 +3,14 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MPL-2.0"
 
 [workspace.dependencies]
 manpack-proto = { path = "crates/manpack-proto" }
 manpack-plugin-api = { path = "crates/manpack-plugin-api" }
-manpack-core = { path = "crates/manpack-core" }
+manpack-core = { path = "crates/manpack-core", default-features = false }
 quinn = { version = "0.11", default-features = false, features = ["log", "platform-verifier", "runtime-tokio", "rustls-aws-lc-rs", "bloom"] }
 bytes = "1"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "prefer-post-quantum"] }

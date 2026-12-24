@@ -1,0 +1,45 @@
+[Unit]
+Description=Manpack voice server
+Documentation=https://github.com/ZsombiiHUN/manpack
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/manpack-server /var/lib/manpack-server
+Restart=on-failure
+RestartSec=5
+
+# A user of its own that exists only while the server runs, and may write only here
+DynamicUser=yes
+StateDirectory=manpack-server
+StateDirectoryMode=0700
+UMask=0077
+
+# It needs the network and nothing else
+CapabilityBoundingSet=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateUsers=yes
+ProcSubset=pid
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProtectSystem=strict
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

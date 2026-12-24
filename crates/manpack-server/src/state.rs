@@ -1,5 +1,5 @@
 //! Who is where on the server, who hears whom, and who knows what. What people with rights may change is in
-//! [`crate::manage`].
+//! [`mod@crate::manage`].
 
 use crate::bans::{Bans, household};
 use crate::config::{icon, rights};

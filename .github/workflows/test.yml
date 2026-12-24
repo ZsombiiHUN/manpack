@@ -1,7 +1,7 @@
 name: Test
 on:
   push:
-    branches: [main]
+    branches: [main, "feat/**"]
   pull_request:
 permissions:
   contents: read
@@ -31,6 +31,41 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # One command, because cargo builds shared crates again for every other choice of packages
       - run: cargo test --workspace --locked
+      # As people install it: starts by itself, listens, writes its log, and goes without a trace
+      - name: Windows service
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Say($text) { Write-Host $text }
+          cargo build -p manpack-server --locked
+          $server = 'target\debug\manpack-server.exe'
+          $folder = "$env:RUNNER_TEMP\manpack server"
+          & $server install $folder
+          if ($LASTEXITCODE) { throw 'install failed' }
+          Start-Sleep 5
+          $service = Get-CimInstance Win32_Service -Filter "Name='ManpackServer'"
+          Get-Content "$folder\manpack-server.log"
+          if ($service.State -ne 'Running' -or $service.StartMode -ne 'Auto') { throw "it is $($service.State)" }
+          if ($service.StartName -ne 'NT SERVICE\ManpackServer') { throw "runs as $($service.StartName)" }
+          if (-not (Get-NetUDPEndpoint -LocalPort 24800 | Where-Object OwningProcess -eq $service.ProcessId)) { throw 'does not listen' }
+          if (-not (Get-NetFirewallRule -DisplayName 'Manpack server')) { throw 'no firewall rule' }
+          # It comes back after a crash
+          Stop-Process -Id $service.ProcessId -Force
+          Start-Sleep 12
+          if ((Get-Service ManpackServer).Status -ne 'Running') { throw 'did not start again' }
+          & $server install $folder
+          if (-not $LASTEXITCODE) { throw 'a second install must be refused' }
+          if ((Get-Service ManpackServer).Status -ne 'Running') { throw 'the refusal broke the service' }
+          Restart-Service ManpackServer
+          Start-Sleep 2
+          if (-not (Select-String -Path "$folder\manpack-server.log" -Pattern 'Stopping' -Quiet)) { throw 'did not stop cleanly' }
+          & $server uninstall
+          if ($LASTEXITCODE) { throw 'uninstall failed' }
+          if (Get-Service ManpackServer -ErrorAction SilentlyContinue) { throw 'the service is still there' }
+          if (Test-Path "$env:ProgramFiles\Manpack Server") { throw 'the program is still there' }
+          if (Get-NetFirewallRule -DisplayName 'Manpack server' -ErrorAction SilentlyContinue) { throw 'the rule is still there' }
+          if (-not (Test-Path "$folder\server-key.der")) { throw 'the certificate is gone' }
+          exit 0
   # People host servers on Linux, too
   server-on-linux:
     runs-on: ubuntu-latest
@@ -39,7 +74,64 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup update stable --no-self-update && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo test -p manpack-proto -p manpack-server --locked
+      - run: cargo test -p manpack-proto -p manpack-server -p manpack-headless --locked
+  # As people install it on Linux. Built on an old system, because a program needs a C library at least that new.
+  linux-package:
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-22.04, name: x64 }
+          - { runner: ubuntu-22.04-arm, name: arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup update stable --no-self-update && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo install cargo-deb --version 3.7.0 --locked && cargo deb -p manpack-server --locked -o target/package/
+      - name: Install, run, crash, remove
+        run: |
+          set -ex
+          sudo apt-get install -y ./target/package/*.deb
+          sleep 3
+          systemctl is-enabled manpack-server
+          systemctl is-active manpack-server
+          sudo journalctl -u manpack-server -o cat
+          sudo ss -lunp | grep 24800
+          sudo journalctl -u manpack-server -o cat | grep -q "Fingerprint"
+          systemd-analyze security --no-pager manpack-server
+          sudo systemctl kill -s KILL manpack-server
+          sleep 8
+          systemctl is-active manpack-server
+          sudo systemctl stop manpack-server
+          sudo journalctl -u manpack-server -o cat | grep -q "Stopping"
+          sudo apt-get purge -y manpack-server
+          sudo test -e /var/lib/private/manpack-server/server-key.der
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: manpack-server-linux-${{ matrix.name }}
+          path: target/package/*.deb
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build, run, keep the certificate over a restart
+        run: |
+          set -ex
+          docker compose -f packaging/compose.yaml up -d --build
+          sleep 3
+          look() { docker compose -f packaging/compose.yaml logs --no-log-prefix; }
+          look
+          test "$(look | grep -c Fingerprint)" = 1
+          docker compose -f packaging/compose.yaml down
+          docker compose -f packaging/compose.yaml up -d
+          sleep 3
+          after=$(look | grep Fingerprint)
+          docker compose -f packaging/compose.yaml restart
+          sleep 3
+          test "$(look | grep -c "$after")" = 2
+          time docker compose -f packaging/compose.yaml down -v
   dependencies:
     runs-on: ubuntu-latest
     timeout-minutes: 10

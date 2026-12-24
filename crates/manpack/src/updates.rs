@@ -92,6 +92,11 @@ impl UpdateSource for Signed {
     }
 }
 
+/// Whether the installer put this copy here
+pub fn installed() -> bool {
+    manager().is_ok()
+}
+
 fn manager() -> Result<UpdateManager, Error> {
     let base = std::env::var("MANPACK_UPDATES").unwrap_or_else(|_| ADDRESS.into());
     UpdateManager::new(Signed { base }, None, None)

@@ -1,41 +1,95 @@
 use manpack_proto::{Invite, spaced};
 use manpack_server::port::{Reach, keep_open};
-use manpack_server::{Config, Error, Server, load_certificate};
+use manpack_server::{Config, Error, Server, load_certificate, log};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tokio::sync::oneshot;
+
+#[cfg(windows)]
+mod service;
 
 const HELP: &str = "Manpack voice server
 
-Usage: manpack-server [folder]
+Usage: manpack-server [folder]              run it in this window
+       manpack-server install [folder]      Windows: run it always, starting with the PC
+       manpack-server uninstall             Windows: stop doing that
 
 The folder holds manpack-server.toml and the server's certificate. Both are created on
-first start. Default: the current folder.";
+first start. Default: the current folder. On Linux, use the package or the container,
+which bring their own service.";
 
-#[tokio::main]
-async fn main() -> Result<(), Error> {
-    let argument = std::env::args().nth(1);
-    if matches!(argument.as_deref(), Some("-h" | "--help" | "/?")) {
-        println!("{HELP}");
-        return Ok(());
+fn main() -> Result<(), Error> {
+    let arguments: Vec<_> = std::env::args().skip(1).collect();
+    let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
+    match arguments[..] {
+        ["-h" | "--help" | "/?"] => {
+            println!("{HELP}");
+            Ok(())
+        }
+        ["-V" | "--version"] => {
+            println!("manpack-server {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        #[cfg(windows)]
+        ["install"] => {
+            said(service::install(Path::new(".")));
+            Ok(())
+        }
+        #[cfg(windows)]
+        ["install", folder] => {
+            said(service::install(Path::new(folder)));
+            Ok(())
+        }
+        #[cfg(windows)]
+        ["uninstall"] => {
+            said(service::uninstall());
+            Ok(())
+        }
+        #[cfg(windows)]
+        ["service", _] => service::run(),
+        [] => in_window("."),
+        [folder] if !folder.starts_with('-') => in_window(folder),
+        _ => {
+            eprintln!("{HELP}");
+            std::process::exit(2);
+        }
     }
-    let folder = PathBuf::from(argument.unwrap_or_else(|| ".".into()));
-    std::fs::create_dir_all(&folder)?;
+}
+
+/// Says what went wrong in plain words instead of the way in which Rust shows errors.
+#[cfg(windows)]
+fn said(result: Result<(), Error>) {
+    if let Err(e) = result {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
+}
+
+fn in_window(folder: &str) -> Result<(), Error> {
+    let folder = PathBuf::from(folder);
+    tokio::runtime::Runtime::new()?.block_on(serve(&folder, async {
+        println!("Press Ctrl+C to stop.");
+        until_stopped().await
+    }))
+}
+
+/// Runs the server in that folder until `end`.
+async fn serve(folder: &Path, end: impl Future<Output = std::io::Result<()>>) -> Result<(), Error> {
+    std::fs::create_dir_all(folder)?;
     let config = Config::load(&folder.join("manpack-server.toml"))?;
-    let (cert, key) = load_certificate(&folder)?;
+    let (cert, key) = load_certificate(folder)?;
     let server = Server::start(&config, cert, key)?;
-    println!("Manpack server is listening on UDP {}", server.address());
-    println!("Fingerprint: {}", spaced(server.fingerprint()));
+    log(format!("Manpack server is listening on UDP {}", server.address()));
+    log(format!("Fingerprint: {}", spaced(server.fingerprint())));
     if config.password.is_empty() && config.password_key.is_empty() {
-        println!("There is no password, so anyone who finds the server can join.");
+        log("There is no password, so anyone who finds the server can join.");
     }
     if let Some(key) = server.admin_key() {
-        println!(
+        log(format!(
             "Nobody is an admin yet. To become one, join with the app, open the server menu, choose \"Use admin key\" and \
              enter:\n\n{key}\n"
-        );
+        ));
     }
-    println!("Press Ctrl+C to stop.");
     let (stop, stopped) = oneshot::channel();
     let keeper = config.open_port.then(|| {
         let address = server.address();
@@ -44,10 +98,11 @@ async fn main() -> Result<(), Error> {
             password: config.password.clone(),
             fingerprint: server.fingerprint().to_owned(),
         };
-        tokio::spawn(keep_open(address, stopped, move |reach| println!("{}", explain(reach, address, &invite))))
+        let hidden = config.password.is_empty() && !config.password_key.is_empty();
+        tokio::spawn(keep_open(address, stopped, move |reach| log(explain(reach, address, &invite, hidden))))
     });
-    until_stopped().await?;
-    println!("Stopping");
+    end.await?;
+    log("Stopping");
     let _ = stop.send(());
     let close_port = async {
         if let Some(keeper) = keeper {
@@ -58,7 +113,8 @@ async fn main() -> Result<(), Error> {
     Ok(())
 }
 
-fn explain(reach: &Reach, listen: SocketAddr, invite: &Invite) -> String {
+/// `hidden`: there is a password, but it was set in the app, which tells the server only what is derived from it.
+fn explain(reach: &Reach, listen: SocketAddr, invite: &Invite, hidden: bool) -> String {
     let port = listen.port();
     match reach {
         Reach::Direct(ip) | Reach::Opened(ip) => {
@@ -70,8 +126,10 @@ fn explain(reach: &Reach, listen: SocketAddr, invite: &Invite) -> String {
             };
             let invite = Invite { address: SocketAddr::new(*ip, port).to_string(), ..invite.clone() };
             let password = if invite.password.is_empty() { "" } else { ", with the same password" };
+            let missing =
+                if hidden { "The password is not in it, since it was set in the app. Tell them.\n\n" } else { "" };
             format!(
-                "{how}\n\nInvite link. Send it only to people who may join, it lets them in:\n\n{invite}\n\n\
+                "{how}\n\nInvite link. Send it only to people who may join, it lets them in:\n\n{invite}\n\n{missing}\
                  They paste it into Manpack as the server address. On this PC, connect to 127.0.0.1:{port}{password}.\n"
             )
         }

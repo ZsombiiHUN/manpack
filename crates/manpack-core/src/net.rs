@@ -2,10 +2,11 @@
 
 use crate::crypto::VoiceCrypto;
 use crate::cue::Cue;
+use crate::dns;
 use crate::plugin::Task;
 use crate::shared::{AudioEvent, Client, Connection, Link, Shared};
 use manpack_proto::*;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -26,9 +27,14 @@ fn temporary(e: impl std::fmt::Display) -> Failure {
 
 /// Splits `host`, `host:port`, `[v6]` or `[v6]:port`.
 pub fn parse_address(text: &str) -> Option<(String, u16)> {
+    split_address(text).map(|(host, port)| (host, port.unwrap_or(DEFAULT_PORT)))
+}
+
+/// The same, without a port if there is none
+fn split_address(text: &str) -> Option<(String, Option<u16>)> {
     let text = text.trim();
     if let Ok(address) = text.parse::<Ipv6Addr>() {
-        return Some((address.to_string(), DEFAULT_PORT));
+        return Some((address.to_string(), None));
     }
     let (host, port) = if let Some(rest) = text.strip_prefix('[') {
         let (host, after) = rest.split_once(']')?;
@@ -39,7 +45,7 @@ pub fn parse_address(text: &str) -> Option<(String, u16)> {
             None => (text, None),
         }
     };
-    let port = port.map_or(Some(DEFAULT_PORT), |p| p.parse().ok())?;
+    let port = port.map(|p| p.parse().ok()).map_or(Some(None), |p| p.map(Some))?;
     (!host.is_empty() && !host.contains(char::is_whitespace)).then(|| (host.to_lowercase(), port))
 }
 
@@ -105,12 +111,20 @@ pub fn clear(shared: &Shared) {
 }
 
 async fn dial(address: &str) -> Result<quinn::Connection, Failure> {
-    let (host, port) = parse_address(address)
+    let (host, port) = split_address(address)
         .ok_or_else(|| Failure::Final(Connection::Failed(format!("{address:?} is not a valid address"))))?;
-    let targets: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
-        .await
-        .map_err(|_| Failure::Temporary(format!("cannot find a server called {host}")))?
-        .collect();
+    // A domain can say where its server is, unless the user already did
+    let mut places = match port {
+        None if host.contains('.') && host.parse::<IpAddr>().is_err() => dns::servers(&host).await,
+        _ => Vec::new(),
+    };
+    if places.is_empty() {
+        places.push((host.clone(), port.unwrap_or(DEFAULT_PORT)));
+    }
+    let mut targets: Vec<SocketAddr> = Vec::new();
+    for (host, port) in &places {
+        targets.extend(tokio::net::lookup_host((host.as_str(), *port)).await.into_iter().flatten());
+    }
     // One socket for both IP versions, unless this PC has no IPv6
     let mut endpoint = quinn::Endpoint::client((Ipv6Addr::UNSPECIFIED, 0).into())
         .or_else(|_| quinn::Endpoint::client((Ipv4Addr::UNSPECIFIED, 0).into()))

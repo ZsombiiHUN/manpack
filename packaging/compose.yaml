@@ -1,0 +1,14 @@
+# docker compose -f packaging/compose.yaml up -d
+services:
+  manpack:
+    build:
+      context: ..
+      dockerfile: packaging/Dockerfile
+    restart: unless-stopped
+    ports: ["24800:24800/udp"]
+    volumes: ["manpack:/data"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+volumes:
+  manpack:

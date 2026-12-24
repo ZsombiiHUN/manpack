@@ -2,7 +2,9 @@
 
 mod crypto;
 pub mod cue;
+#[cfg(feature = "devices")]
 pub mod device;
+mod dns;
 pub mod dsp;
 pub mod echo;
 pub mod engine;
@@ -50,12 +52,17 @@ pub fn is_this_pc(address: &str) -> bool {
 
 impl Manpack {
     /// Starts everything, with this PC's audio devices.
+    #[cfg(feature = "devices")]
     pub fn start(profile: Profile) -> Result<Self, Error> {
         // COM first and for good. Otherwise the audio thread starts it, and if a plugin does the same while Windows is
         // still loading its DLL, both wait for each other for ever.
+        #[cfg(windows)]
         let mut cookie = std::ptr::null_mut();
         // SAFETY: only writes the cookie, which would be needed to undo it
-        unsafe { windows_sys::Win32::System::Com::CoIncrementMTAUsage(&raw mut cookie) };
+        #[cfg(windows)]
+        unsafe {
+            windows_sys::Win32::System::Com::CoIncrementMTAUsage(&raw mut cookie)
+        };
         let (mut manpack, engine) = Self::without_devices(profile)?;
         let (shared, quit) = (manpack.shared.clone(), manpack.quit.clone());
         manpack

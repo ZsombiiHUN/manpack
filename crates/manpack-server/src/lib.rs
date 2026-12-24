@@ -9,11 +9,13 @@ mod bans;
 mod config;
 mod limit;
 mod manage;
+mod output;
 pub mod port;
 mod state;
 mod visitors;
 
 pub use config::{Channel, Config, Error, Person, Role};
+pub use output::{log, log_to};
 
 use limit::{Bucket, LossMeter, Rations};
 use manpack_proto::*;
@@ -174,7 +176,7 @@ impl Hub {
         match self.admit(&connection, &binding, &mut recv).await? {
             Ok((id, queue)) => Some(LoggedIn { id, connection, binding, send, recv, queue }),
             Err(reason) => {
-                println!("Refused {}: {reason}", connection.remote_address());
+                log(format!("Refused {}: {reason}", connection.remote_address()));
                 manpack_proto::send(&mut send, &ServerMessage::Rejected(reason)).await.ok()?;
                 let _ = send.finish();
                 let _ = tokio::time::timeout(Duration::from_secs(2), send.stopped()).await;
@@ -229,7 +231,7 @@ impl Hub {
             User { name: name.clone(), uid: uid.clone(), public_key: hello.public_key, voice_key: hello.voice_key };
         let result = self.state().join(user, session);
         if let Ok(id) = &result {
-            println!("{name} joined as {id} from {} ({})", connection.remote_address(), &uid[..12]);
+            log(format!("{name} joined as {id} from {} ({})", connection.remote_address(), &uid[..12]));
         }
         Some(result.map(|id| (id, queue)))
     }
@@ -298,7 +300,7 @@ impl Hub {
         // Also ends a connection whose queue overflowed
         connection.close(CLOSE_ABUSE.into(), b"connection ended");
         if let Some(name) = self.state().leave(id) {
-            println!("{name} left ({id})");
+            log(format!("{name} left ({id})"));
         }
     }
 

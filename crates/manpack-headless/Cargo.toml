@@ -1,0 +1,16 @@
+[package]
+name = "manpack-headless"
+description = "Manpack without a window or audio devices, for bots and tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+manpack-core.workspace = true
+
+[dev-dependencies]
+manpack-server = { path = "../manpack-server" }
+tokio.workspace = true
+
+[lints]
+workspace = true

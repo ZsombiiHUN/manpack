@@ -17,5 +17,20 @@ toml.workspace = true
 [dev-dependencies]
 rustls.workspace = true
 
+# Made by `cargo deb -p manpack-server`
+[package.metadata.deb]
+maintainer = "Manpack contributors <noreply@github.com>"
+section = "net"
+extended-description = "Lets players talk to each other, encrypted from end to end. Made for radio mods in games such as Arma 3."
+maintainer-scripts = "../../packaging/linux/scripts"
+assets = [
+    ["target/release/manpack-server", "usr/bin/", "755"],
+    ["../../LICENSE", "usr/share/doc/manpack-server/LICENSE", "644"],
+]
+systemd-units = { unit-scripts = "../../packaging/linux", unit-name = "manpack-server", enable = true, start = true }
+
 [lints]
 workspace = true
+
+[target."cfg(windows)".dependencies]
+windows-service = "0.8.1"

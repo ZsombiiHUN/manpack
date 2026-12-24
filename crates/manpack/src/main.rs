@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod links;
 mod server_page;
 mod settings_page;
 mod talk_window;
@@ -10,8 +11,9 @@ mod ui_test;
 mod updates;
 mod widgets;
 
+use links::Request;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
 use eframe::egui;
 use eframe::egui_wgpu::WgpuSetupCreateNew;
@@ -22,7 +24,11 @@ use manpack_core::settings::Profile;
 fn main() {
     // First of all: the installer starts this program for its own purposes, too. Also installs an update that was
     // downloaded last time.
-    velopack::VelopackApp::build().run();
+    velopack::VelopackApp::build()
+        .on_after_install_fast_callback(|_| drop(links::register()))
+        .on_after_update_fast_callback(|_| drop(links::register()))
+        .on_before_uninstall_fast_callback(|_| links::unregister())
+        .run();
     if let Err(e) = run() {
         report(&format!("Manpack could not start.\n\n{e}"));
         std::process::exit(1);
@@ -32,7 +38,9 @@ fn main() {
 fn run() -> Result<(), manpack_core::Error> {
     // Another profile is another user, for example to test with two copies on one PC
     let (mut folder, mut connect_to) = (Profile::default_folder(), None);
-    let mut arguments = std::env::args_os().skip(1);
+    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    let invite = links::clicked(&arguments).transpose()?;
+    let mut arguments = if invite.is_some() { Vec::new() } else { arguments }.into_iter();
     while let Some(flag) = arguments.next() {
         match (flag.to_str(), arguments.next()) {
             (Some("--profile"), Some(value)) => folder = value.into(),
@@ -40,15 +48,38 @@ fn run() -> Result<(), manpack_core::Error> {
             _ => return Err("Usage: manpack [--profile <folder>] [--connect <address>]".into()),
         }
     }
-    open_window(Manpack::start(Profile::open(folder)?)?, connect_to.as_deref())
+    let profile = Profile::open(folder)?;
+    let user = profile.identity()?.uid();
+    let request = invite.map_or(Request::Show, Request::Join);
+    // Two copies of one user would throw each other off the server
+    if connect_to.is_none() && links::hand_over(&user, &request) {
+        return Ok(());
+    }
+    let (sender, requests) = mpsc::channel();
+    let _ = sender.send(request);
+    let manpack = Manpack::start(profile)?;
+    let shared = manpack.shared.clone();
+    if let Err(e) = links::listen(&user, sender, move || shared.repaint()) {
+        manpack.shared.log(format!("Clicked invites will open another window: {e}"));
+    }
+    if updates::installed()
+        && let Err(e) = links::register()
+    {
+        manpack.shared.log(format!("Invite links cannot be clicked: {e}"));
+    }
+    open_window(manpack, connect_to.as_deref(), requests)
 }
 
 /// Draws with OpenGL, which takes far less memory than wgpu. Where OpenGL does not work, wgpu takes over.
-fn open_window(manpack: Manpack, connect_to: Option<&str>) -> Result<(), manpack_core::Error> {
+fn open_window(
+    manpack: Manpack,
+    connect_to: Option<&str>,
+    requests: mpsc::Receiver<Request>,
+) -> Result<(), manpack_core::Error> {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))?;
     // Gives Manpack back if the renderer did not start, so that the next one can have it
-    let open = |renderer, manpack| {
-        let mut waiting = Some(manpack);
+    let open = |renderer, start: (Manpack, mpsc::Receiver<Request>)| {
+        let mut waiting = Some(start);
         let mut options = eframe::NativeOptions {
             renderer,
             viewport: egui::ViewportBuilder::default()
@@ -64,16 +95,16 @@ fn open_window(manpack: Manpack, connect_to: Option<&str>) -> Result<(), manpack
                 "Manpack",
                 options,
                 Box::new(|cc| {
-                    let manpack = waiting.take().ok_or("The window was already open")?;
+                    let (manpack, requests) = waiting.take().ok_or("The window was already open")?;
                     theme::color_title_bar(cc);
-                    Ok(Box::new(app::App::new(&cc.egui_ctx, manpack, connect_to)))
+                    Ok(Box::new(app::App::new(&cc.egui_ctx, manpack, connect_to, requests)))
                 }),
             )
         }));
         (result, waiting)
     };
-    let (result, unused) = open(eframe::Renderer::Glow, manpack);
-    let Some(manpack) = unused else {
+    let (result, unused) = open(eframe::Renderer::Glow, (manpack, requests));
+    let Some(start) = unused else {
         // OpenGL worked. Whatever happened later is not about the renderer.
         return finish(result);
     };
@@ -83,8 +114,8 @@ fn open_window(manpack: Manpack, connect_to: Option<&str>) -> Result<(), manpack
         // eframe panics when no pixel format fits
         Err(_) => "no usable pixel format".to_owned(),
     };
-    manpack.shared.log(format!("OpenGL does not work here, drawing with wgpu instead: {reason}"));
-    finish(open(eframe::Renderer::Wgpu, manpack).0)
+    start.0.shared.log(format!("OpenGL does not work here, drawing with wgpu instead: {reason}"));
+    finish(open(eframe::Renderer::Wgpu, start).0)
 }
 
 fn finish(result: std::thread::Result<eframe::Result>) -> Result<(), manpack_core::Error> {

@@ -5,8 +5,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["devices"]
+# The microphone and the speakers of this PC. Without it, whoever uses the crate feeds the sound in and out.
+devices = ["dep:cpal"]
+
 [dependencies]
-cpal = "0.18"
+cpal = { version = "0.18", optional = true }
 libloading = "0.9"
 manpack-plugin-api.workspace = true
 manpack-proto.workspace = true
@@ -21,7 +26,7 @@ tokio.workspace = true
 toml.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Devices_HumanInterfaceDevice", "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Devices_HumanInterfaceDevice", "Win32_Foundation", "Win32_Security", "Win32_NetworkManagement_Dns", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 manpack-plugin-api.workspace = true

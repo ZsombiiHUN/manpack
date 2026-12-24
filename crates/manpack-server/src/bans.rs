@@ -1,6 +1,7 @@
 //! Who may not come in, kept in `manpack-bans.toml` next to the settings.
 
 use crate::Error;
+use crate::output::log;
 use manpack_proto::{BanInfo, unix_time};
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv6Addr};
@@ -102,7 +103,7 @@ impl Bans {
             .and_then(|text| std::fs::write(&temporary, text))
             .and_then(|()| std::fs::rename(&temporary, path));
         if let Err(e) = result {
-            eprintln!("Could not save {}: {e}. The change is lost when the server stops.", path.display());
+            log(format!("Could not save {}: {e}. The change is lost when the server stops.", path.display()));
         }
     }
 }
