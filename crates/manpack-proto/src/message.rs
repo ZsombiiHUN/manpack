@@ -32,8 +32,17 @@ pub struct ClientInfo {
     pub channel: ChannelId,
     pub mic_muted: bool,
     pub deafened: bool,
+    /// May remove others from the server.
+    pub admin: bool,
     /// What each plugin published about this client, by plugin ID.
     pub data: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct BanInfo {
+    pub uid: String,
+    /// At the time of the ban
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -82,6 +91,15 @@ pub enum ClientMessage {
         clients: Vec<ClientId>,
         muted: bool,
     },
+    /// For admins: disconnects somebody, and with `ban` for good.
+    Remove {
+        client: ClientId,
+        ban: bool,
+    },
+    /// For admins: the server answers with Bans.
+    ListBans,
+    /// For admins, by UID; also answered with Bans.
+    Unban(String),
     SetData {
         plugin: String,
         value: String,
@@ -100,6 +118,7 @@ pub enum Reject {
     BadName,
     WrongPassword,
     Full,
+    Banned,
 }
 
 impl std::fmt::Display for Reject {
@@ -112,6 +131,7 @@ impl std::fmt::Display for Reject {
             Reject::BadName => write!(f, "that name is empty or too long"),
             Reject::WrongPassword => write!(f, "wrong server password"),
             Reject::Full => write!(f, "the server is full"),
+            Reject::Banned => write!(f, "you are banned from this server"),
         }
     }
 }
@@ -127,6 +147,8 @@ pub enum ServerMessage {
         channels: Vec<ChannelInfo>,
         clients: Vec<ClientInfo>,
     },
+    /// Newest first
+    Bans(Vec<BanInfo>),
     ChannelAdded(ChannelInfo),
     ChannelRemoved {
         channel: ChannelId,

@@ -12,6 +12,9 @@ certificate into the current folder. Channels can have channels inside, a topic,
 add temporary ones, unless you switch that off. Players need UDP port 24800 open. Keep `server-key.der` secret, and keep both
 `.der` files when you move the server: they are how players recognise it.
 
+Admins can kick and ban from the app: put their user IDs (Settings, Identity) into `admins`. Bans are kept in
+`manpack-bans.toml`. They cover the identity, and the address unless somebody else is connected from it.
+
 Client: start `manpack`, enter a name and the server's address. `manpack --connect host:port` joins at once, and
 `manpack --profile folder` keeps a separate user with its own settings.
 

@@ -278,7 +278,7 @@ fn passwords_identity_and_certificates() {
     second.connect(&address, "pw");
     wait("being replaced", || failed(&a));
     assert!(format!("{:?}", a.connection()).contains("connected from elsewhere"));
-    assert_eq!(second.shared.with_model(|m| m.clients.len()), 1);
+    wait("the second login", || second.shared.with_model(|m| m.clients.len()) == 1);
 
     // Full
     let (b, c) = (Peer::new("b"), Peer::new("c"));
@@ -638,4 +638,61 @@ fn channels_inside_channels_and_temporary_ones() {
     a.manpack.join_channel(1, "");
     b.manpack.disconnect();
     wait("the channel to vanish", || tree(&a) == "0Lobby 0Ops 1Small");
+}
+
+#[test]
+fn admins_kick_ban_and_unban() {
+    let folder = TempFolder::new();
+    let (admin, b, c) = (Peer::new("admin"), Peer::new("b"), Peer::new("c"));
+    let start = |listen: SocketAddr, certificate: &(Vec<u8>, Vec<u8>)| {
+        let admins = vec![admin.manpack.uid()];
+        let ban_file = Some(folder.0.join("bans.toml"));
+        TestServer::start(Config { listen, admins, ban_file, ..config() }, certificate.clone())
+    };
+    let certificate = generate_certificate().unwrap();
+    let server = start("127.0.0.1:0".parse().unwrap(), &certificate);
+    let address = server.address;
+    for p in [&admin, &b, &c] {
+        p.connect(address);
+    }
+    wait("all to see each other", || [&admin, &b, &c].iter().all(|p| p.sees() == 3));
+    let id = |p: &Peer| p.manpack.shared.with_model(|m| m.own_id);
+    let is_admin = |p: &Peer| p.manpack.shared.with_model(|m| m.is_admin());
+    let bans = || admin.manpack.shared.with_model(|m| m.bans.iter().map(|b| b.name.clone()).collect::<Vec<_>>());
+    let failed = |p: &Peer, text: &str| {
+        wait(text, || matches!(p.connection(), Connection::Failed(reason) if reason.contains(text)));
+    };
+    assert!(is_admin(&admin) && !is_admin(&b));
+
+    b.manpack.remove_client(id(&c), true);
+    wait("the refusal", || b.log().contains("Only admins may do that."));
+    assert_eq!(c.connection(), Connection::Online);
+    admin.manpack.remove_client(id(&admin), true);
+    wait("the refusal", || admin.log().contains("Admins cannot be removed."));
+
+    admin.manpack.remove_client(id(&b), false);
+    failed(&b, "kicked by admin");
+    b.connect(address);
+    wait("b to be back", || admin.sees() == 3);
+
+    // The others share its address, so only the identity is banned
+    admin.manpack.remove_client(id(&b), true);
+    failed(&b, "banned by admin");
+    wait("the list", || bans() == ["b"]);
+    b.manpack.connect(&address.to_string(), "");
+    failed(&b, "you are banned");
+    assert_eq!((c.connection(), c.sees()), (Connection::Online, 2));
+
+    // Bans outlive the server
+    server.stop();
+    std::thread::sleep(Duration::from_millis(300));
+    let _server = start(address, &certificate);
+    admin.wait_online();
+    b.manpack.connect(&address.to_string(), "");
+    failed(&b, "you are banned");
+    admin.manpack.list_bans();
+    wait("the list", || bans() == ["b"]);
+    admin.manpack.unban(&b.manpack.uid());
+    wait("the empty list", || bans().is_empty());
+    b.connect(address);
 }

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Channels inside channels
 const MAX_DEPTH: usize = 8;
@@ -16,6 +16,11 @@ pub struct Config {
     pub max_clients: u16,
     /// Users may make channels of their own, which vanish when empty.
     pub temporary_channels: bool,
+    /// UIDs of the people who may kick and ban
+    pub admins: Vec<String>,
+    /// Where bans are kept; None keeps them only while the server runs
+    #[serde(skip)]
+    pub ban_file: Option<PathBuf>,
     #[serde(rename = "channel")]
     pub channels: Vec<Channel>,
 }
@@ -56,6 +61,8 @@ impl Default for Config {
             password: String::new(),
             max_clients: 100,
             temporary_channels: true,
+            admins: Vec::new(),
+            ban_file: None,
             channels: vec![
                 channel("Lobby"),
                 channel("Arma"),
@@ -83,6 +90,10 @@ max_clients = 100
 
 # Players may make channels of their own. They vanish when the last person leaves.
 temporary_channels = true
+
+# User IDs of the people who may kick and ban, for example ["3e350f03...", "8542a1ab..."]. Everybody finds their own
+# under Settings, Identity.
+admins = []
 
 # Players start in the first channel. Optional per channel:
 #   topic = "...", password = "...", bitrate = 16000 to 128000 (normally 48000), max_clients = 10
@@ -115,15 +126,21 @@ impl Config {
         if !path.exists() {
             std::fs::write(path, TEMPLATE)?;
         }
-        let config: Self =
+        let mut config: Self =
             toml::from_str(&std::fs::read_to_string(path)?).map_err(|e| format!("{}: {e}", path.display()))?;
         config.check()?;
+        config.ban_file = Some(path.with_file_name("manpack-bans.toml"));
         Ok(config)
     }
 
     pub fn check(&self) -> Result<(), Error> {
         if self.channels.is_empty() {
             return Err("the server needs at least one [[channel]]".into());
+        }
+        for uid in &self.admins {
+            if uid.len() != 64 || !uid.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+                return Err(format!("admin {uid:?} is not a user ID: 64 digits and letters from a to f").into());
+            }
         }
         check_channels(&self.channels, 1)?;
         let count = count_channels(&self.channels);
@@ -180,6 +197,7 @@ mod tests {
         assert!(deep.check().unwrap_err().to_string().contains("levels deep"));
         let many = Config { channels: vec![parsed.channels[1].clone(); 1001], ..Config::default() };
         assert!(many.check().unwrap_err().to_string().contains("too many"));
+        assert!(Config { admins: vec!["Ann".into()], ..Config::default() }.check().is_err());
         assert!(toml::from_str::<Config>("[[channel]]\n").unwrap().check().is_err());
     }
 }

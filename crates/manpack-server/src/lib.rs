@@ -1,6 +1,7 @@
 //! The Manpack server: tracks who is in which channel and relays voice and plugin messages there.
 //! It never decodes voice.
 
+mod bans;
 mod config;
 mod limit;
 mod state;
@@ -52,7 +53,7 @@ impl Server {
         let endpoint = quinn::Endpoint::server(server_config(cert, key)?, config.listen)
             .map_err(|e| format!("cannot listen on UDP {}: {e}", config.listen))?;
         let address = endpoint.local_addr()?;
-        let hub = Arc::new(Hub { state: Mutex::new(State::new(&config)), password: config.password });
+        let hub = Arc::new(Hub { state: Mutex::new(State::new(&config)?), password: config.password });
         let accepting = endpoint.clone();
         tokio::spawn(async move {
             let logins = Arc::new(Semaphore::new(MAX_LOGINS));
@@ -150,6 +151,10 @@ impl Hub {
         let name = hello.name.trim();
         if !valid_name(name) {
             return Some(Err(Reject::BadName));
+        }
+        // Before the password, so that nobody banned can go on guessing
+        if self.state().is_banned(&uid, connection.remote_address().ip()) {
+            return Some(Err(Reject::Banned));
         }
         if !password_ok(&self.password, hello.password_proof, binding) {
             return Some(Err(Reject::WrongPassword));
@@ -255,6 +260,9 @@ impl Hub {
             }
             ClientMessage::SetStatus { mic_muted, deafened } => state.set_status(id, mic_muted, deafened),
             ClientMessage::MuteClients { clients, muted } => state.mute(id, &clients, muted),
+            ClientMessage::Remove { client, ban } => state.remove(id, client, ban),
+            ClientMessage::ListBans => state.send_bans(id),
+            ClientMessage::Unban(uid) => state.unban(id, &uid),
             ClientMessage::SetData { plugin, value } => {
                 if !valid_plugin_id(&plugin) || value.len() > MAX_CLIENT_DATA {
                     return false;

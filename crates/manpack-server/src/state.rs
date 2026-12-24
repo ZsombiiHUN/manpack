@@ -1,6 +1,8 @@
-use crate::Config;
+use crate::bans::{Bans, household};
+use crate::{Config, Error};
 use manpack_proto::*;
 use std::collections::{BTreeMap, HashSet};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Release};
 use tokio::sync::mpsc;
@@ -50,6 +52,8 @@ pub struct State {
     last_channel: ChannelId,
     may_create_channels: bool,
     max_clients: usize,
+    admins: HashSet<String>,
+    bans: Bans,
     members: BTreeMap<ClientId, Member>,
     last_id: ClientId,
     /// Counts up whenever `listeners` may have changed
@@ -57,19 +61,21 @@ pub struct State {
 }
 
 impl State {
-    pub fn new(config: &Config) -> Self {
+    pub fn new(config: &Config) -> Result<Self, Error> {
         let mut state = Self {
             name: config.name.clone(),
             channels: BTreeMap::new(),
             last_channel: 0,
             may_create_channels: config.temporary_channels,
             max_clients: config.max_clients as usize,
+            admins: config.admins.iter().cloned().collect(),
+            bans: Bans::load(config.ban_file.clone())?,
             members: BTreeMap::new(),
             last_id: 0,
             changes: Arc::default(),
         };
         state.add_channels(&config.channels, 0);
-        state
+        Ok(state)
     }
 
     fn add_channels(&mut self, channels: &[crate::Channel], parent: ChannelId) {
@@ -125,6 +131,7 @@ impl State {
         let info = ClientInfo {
             id,
             name: self.free_name(&name),
+            admin: self.admins.contains(&uid),
             uid,
             public_key,
             voice_key,
@@ -176,6 +183,63 @@ impl State {
         self.broadcast(ServerMessage::ClientLeft { client: id });
         self.tidy(member.info.channel);
         Some(member.info.name)
+    }
+
+    /// Admins always get in: a ban may cover the address they share with somebody.
+    pub fn is_banned(&self, uid: &str, address: IpAddr) -> bool {
+        !self.admins.contains(uid) && self.bans.contains(uid, address)
+    }
+
+    /// The name of the admin, or None after telling the client that they are not one.
+    fn admin(&self, id: ClientId) -> Option<String> {
+        let member = self.members.get(&id)?;
+        if !member.info.admin {
+            self.notice(id, "Only admins may do that.");
+            return None;
+        }
+        Some(member.info.name.clone())
+    }
+
+    /// Kicks somebody, or bans them.
+    pub fn remove(&mut self, admin_id: ClientId, client: ClientId, ban: bool) {
+        let Some(admin) = self.admin(admin_id) else { return };
+        let Some(member) = self.members.get(&client) else { return };
+        if member.info.admin {
+            return self.notice(admin_id, "Admins cannot be removed.");
+        }
+        let (name, uid) = (member.info.name.clone(), member.info.uid.clone());
+        let what = if ban { "banned" } else { "kicked" };
+        member.session.connection.close(CLOSE_REMOVED.into(), format!("{what} by {admin}").as_bytes());
+        if ban {
+            let address = household(member.session.connection.remote_address().ip());
+            // Banning the address would hit them too, or everybody where a proxy hides the real addresses
+            let shared = self
+                .members
+                .values()
+                .any(|m| m.info.id != client && household(m.session.connection.remote_address().ip()) == address);
+            self.bans.add(uid.clone(), name.clone(), (!shared).then_some(address));
+        }
+        println!("{admin} {what} {name} ({uid})");
+        self.leave(client);
+        if ban {
+            self.send_bans(admin_id);
+        }
+    }
+
+    pub fn unban(&mut self, id: ClientId, uid: &str) {
+        if let Some(admin) = self.admin(id) {
+            println!("{admin} lifted the ban of {uid:?}");
+            self.bans.remove(uid);
+            self.send_bans(id);
+        }
+    }
+
+    pub fn send_bans(&self, id: ClientId) {
+        if self.admin(id).is_some()
+            && let Some(member) = self.members.get(&id)
+        {
+            member.post(Arc::new(ServerMessage::Bans(self.bans.list())));
+        }
     }
 
     pub fn notice(&self, id: ClientId, text: &str) {

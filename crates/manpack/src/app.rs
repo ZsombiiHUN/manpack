@@ -3,7 +3,7 @@ use crate::theme::{self, bold, dim};
 use crate::widgets::{caret, choice, icon_button, level_meter, line, no_caret, person, primary_button, row, wide};
 use eframe::egui::{self, Align, Color32, Key, Layout, RichText, Ui};
 use egui_phosphor::fill as icon;
-use manpack_core::proto::{ChannelId, ChannelInfo, ClientId, MAX_NAME, MAX_PASSWORD};
+use manpack_core::proto::{ChannelId, ChannelInfo, ClientId, ClientInfo, MAX_NAME, MAX_PASSWORD};
 use manpack_core::settings::{Bookmark, MicMode};
 use manpack_core::{Client, Connection, Manpack, Model, hotkey};
 use std::collections::{HashMap, HashSet};
@@ -29,6 +29,11 @@ enum Dialog {
         name: String,
         password: String,
     },
+    Remove {
+        client: ClientInfo,
+        ban: bool,
+    },
+    Bans,
 }
 
 /// Per level, in points
@@ -233,6 +238,10 @@ impl App {
                 if icon_button(ui, icon::SIGN_OUT, "Leave", false).clicked() {
                     self.manpack.disconnect();
                 }
+                if model.is_admin() && icon_button(ui, icon::PROHIBIT, "Banned people", false).clicked() {
+                    self.manpack.list_bans();
+                    self.dialog = Some(Dialog::Bans);
+                }
                 if model.may_create_channels && icon_button(ui, icon::PLUS, "New channel", false).clicked() {
                     // Temporary channels cannot contain others
                     let here = model.own_channel().filter(|c| !c.temporary).cloned();
@@ -378,7 +387,7 @@ impl App {
         }
     }
 
-    fn client_row(&self, ui: &mut Ui, model: &Model, client: &Client, place: &Place) {
+    fn client_row(&mut self, ui: &mut Ui, model: &Model, client: &Client, place: &Place) {
         let info = &client.info;
         let own = info.id == model.own_id;
         let volume = self.manpack.shared.with_settings(|s| s.volumes.get(&info.uid).copied());
@@ -403,6 +412,9 @@ impl App {
                 {
                     ui.label(dim(format!("{} s", ago.as_secs().max(1))).small());
                 }
+                if info.admin {
+                    ui.label(dim(icon::STAR).size(14.0)).on_hover_text("Admin");
+                }
                 if let Some(db) = volume {
                     ui.label(dim(format!("{db:+.0} dB")).small());
                 }
@@ -421,6 +433,8 @@ impl App {
                 }
             },
         );
+        let may_remove = model.is_admin() && !info.admin;
+        let mut remove = None;
         let menu = |ui: &mut Ui| {
             ui.set_min_width(240.0);
             line(ui, bold(&info.name, 15.0));
@@ -447,8 +461,19 @@ impl App {
                 ui.ctx().copy_text(info.uid.clone());
                 ui.close();
             }
+            if may_remove {
+                for (text, ban) in [("Kick...", false), ("Ban...", true)] {
+                    if ui.button(text).clicked() {
+                        remove = Some(ban);
+                        ui.close();
+                    }
+                }
+            }
         };
         egui::Popup::menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(menu);
+        if let Some(ban) = remove {
+            self.dialog = Some(Dialog::Remove { client: info.clone(), ban });
+        }
     }
 
     fn own_controls(&mut self, ui: &mut Ui, online: bool) {
@@ -519,10 +544,11 @@ impl App {
         });
     }
 
-    fn dialog_window(&mut self, ctx: &egui::Context) {
+    fn dialog_window(&mut self, ctx: &egui::Context, model: &Model) {
         let Some(dialog) = &mut self.dialog else { return };
         // Some(true) to go on, Some(false) to give up
         let mut answer = None;
+        let mut unban = None;
         let shown = egui::Modal::new(egui::Id::unique("dialog")).show(ctx, |ui| {
             ui.set_width(280.0);
             let (ready, action) = match dialog {
@@ -551,6 +577,38 @@ impl App {
                     ui.label(dim("It goes away when the last person leaves.").small());
                     (ready, "Create and join")
                 }
+                Dialog::Remove { client, ban } => {
+                    ui.heading(format!("{} {}?", if *ban { "Ban" } else { "Kick" }, client.name));
+                    ui.label(dim(match ban {
+                        true => "They are disconnected and cannot come back until an admin lifts the ban.",
+                        false => "They are disconnected, and may come back.",
+                    }));
+                    (true, if *ban { "Ban" } else { "Kick" })
+                }
+                Dialog::Bans => {
+                    ui.heading("Banned people");
+                    if model.bans.is_empty() {
+                        ui.label(dim("Nobody is banned."));
+                    }
+                    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                        for ban in &model.bans {
+                            ui.horizontal(|ui| {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.button("Lift ban").clicked() {
+                                        unban = Some(ban.uid.clone());
+                                    }
+                                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                        line(ui, RichText::new(&ban.name));
+                                    });
+                                });
+                            });
+                        }
+                    });
+                    if wide(ui, egui::Button::new("Close"), 36.0).clicked() {
+                        answer = Some(false);
+                    }
+                    return;
+                }
             };
             if primary_button(ui, ready, action).clicked() {
                 answer = Some(true);
@@ -566,7 +624,12 @@ impl App {
                     let parent = here.as_ref().filter(|_| *inside).map_or(0, |c| c.id);
                     self.manpack.create_channel(parent, name.trim(), password);
                 }
+                Dialog::Remove { client, ban } => self.manpack.remove_client(client.id, *ban),
+                Dialog::Bans => {}
             }
+        }
+        if let Some(uid) = unban {
+            self.manpack.unban(&uid);
         }
         if answer.is_some() || shown.should_close() {
             self.dialog = None;
@@ -608,7 +671,7 @@ impl eframe::App for App {
             self.dialog = None;
             self.folded.clear();
         }
-        self.dialog_window(&ctx);
+        self.dialog_window(&ctx, &model);
         // For the level meter. Behind a game only the seconds since somebody spoke move on; whatever else changes
         // asks for a new picture itself.
         if !ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {

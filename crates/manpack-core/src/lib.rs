@@ -17,7 +17,7 @@ pub use net::parse_address;
 pub use shared::*;
 
 use engine::Engine;
-use manpack_proto::{ChannelId, ClientMessage, Identity};
+use manpack_proto::{ChannelId, ClientId, ClientMessage, Identity};
 use plugin::{PluginInfo, Plugins, Task};
 use settings::Profile;
 use std::path::{Path, PathBuf};
@@ -129,6 +129,20 @@ impl Manpack {
     /// Makes a temporary channel inside `parent` (0 for the top level) and joins it.
     pub fn create_channel(&self, parent: ChannelId, name: &str, password: &str) {
         self.shared.send(ClientMessage::CreateChannel { parent, name: name.to_owned(), password: password.to_owned() });
+    }
+
+    /// For admins: kicks somebody, or bans them.
+    pub fn remove_client(&self, client: ClientId, ban: bool) {
+        self.shared.send(ClientMessage::Remove { client, ban });
+    }
+
+    /// For admins: asks for the list, which arrives in the model.
+    pub fn list_bans(&self) {
+        self.shared.send(ClientMessage::ListBans);
+    }
+
+    pub fn unban(&self, uid: &str) {
+        self.shared.send(ClientMessage::Unban(uid.to_owned()));
     }
 
     pub fn set_mic_muted(&self, muted: bool) {

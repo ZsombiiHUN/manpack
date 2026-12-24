@@ -19,7 +19,7 @@ pub use voice::{RelayedVoice, VoicePacket};
 pub use wire::{WireError, recv, send};
 
 /// Bumped on every incompatible change.
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 pub const DEFAULT_PORT: u16 = 24800;
 
 pub const SAMPLE_RATE: u32 = 48_000;
@@ -49,3 +49,5 @@ pub const CLOSE_STOPPED: u32 = 1;
 pub const CLOSE_REPLACED: u32 = 2;
 pub const CLOSE_ABUSE: u32 = 3;
 pub const CLOSE_REJECTED: u32 = 4;
+/// An admin removed the client.
+pub const CLOSE_REMOVED: u32 = 5;

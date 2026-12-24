@@ -247,8 +247,8 @@ async fn online(
     match connection.close_reason() {
         Some(quinn::ConnectionError::ApplicationClosed(close)) => {
             let text = format!("Disconnected: {}", String::from_utf8_lossy(&close.reason));
-            // Coming back would throw out the other session in turn, for ever
-            if close.error_code == CLOSE_REPLACED.into() {
+            // Coming back would throw out the other session in turn, for ever, or defy an admin
+            if close.error_code == CLOSE_REPLACED.into() || close.error_code == CLOSE_REMOVED.into() {
                 Failure::Final(Connection::Failed(text))
             } else {
                 Failure::Temporary(text)
@@ -266,6 +266,10 @@ async fn apply(shared: &Shared, crypto: &VoiceCrypto, message: ServerMessage) {
     let own_channel = || shared.with_model(|m| m.own_channel().map(|c| c.id));
     let task = match message {
         ServerMessage::Rejected(_) | ServerMessage::Welcome { .. } => None,
+        ServerMessage::Bans(bans) => {
+            shared.change_model(|m| m.bans = bans);
+            None
+        }
         ServerMessage::ChannelAdded(info) => {
             shared.change_model(|m| m.channels.push(info));
             None

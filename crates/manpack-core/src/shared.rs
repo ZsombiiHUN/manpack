@@ -41,6 +41,8 @@ pub struct Model {
     pub own_id: ClientId,
     pub server_name: String,
     pub server_uid: String,
+    /// For admins, once asked for
+    pub bans: Vec<BanInfo>,
     /// Whether users may make channels here
     pub may_create_channels: bool,
     pub channels: Vec<ChannelInfo>,
@@ -51,6 +53,10 @@ impl Model {
     pub fn own_channel(&self) -> Option<&ChannelInfo> {
         let own = self.clients.get(&self.own_id)?;
         self.channels.iter().find(|c| c.id == own.info.channel)
+    }
+
+    pub fn is_admin(&self) -> bool {
+        self.clients.get(&self.own_id).is_some_and(|c| c.info.admin)
     }
 
     pub fn others_in_own_channel(&self) -> Vec<ClientId> {
