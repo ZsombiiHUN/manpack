@@ -572,6 +572,7 @@ unsafe extern "C" fn get_local_int(host: H, field: i32) -> i32 {
         api::LOCAL_VOICE_ACTIVATION => (shared.view().mic_mode != crate::settings::MicMode::PushToTalk) as i32,
         api::LOCAL_USER_MIC_MUTED => shared.controls.mic_muted.load(Relaxed) as i32,
         api::LOCAL_DEAFENED => shared.controls.deafened.load(Relaxed) as i32,
+        api::LOCAL_USER_TALKING => shared.controls.user_talking.load(Relaxed) as i32,
         _ => -1,
     }
 }

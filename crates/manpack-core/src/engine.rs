@@ -85,7 +85,9 @@ impl Engine {
                 self.hangover > 0
             }
         };
-        (gate || opened) && !blocked && view.online && !controls.mic_muted.load(Relaxed)
+        let allowed = !blocked && view.online && !controls.mic_muted.load(Relaxed);
+        controls.user_talking.store(gate && allowed, Relaxed);
+        (gate || opened) && allowed
     }
 
     /// One block from the microphone.
@@ -162,6 +164,7 @@ impl Engine {
                     self.remotes.clear();
                     self.sending = false;
                     self.shared.controls.transmitting.store(false, Relaxed);
+                    self.shared.controls.user_talking.store(false, Relaxed);
                 }
                 AudioEvent::Sound(sound) => self.sounds.push((sound, 0)),
             }

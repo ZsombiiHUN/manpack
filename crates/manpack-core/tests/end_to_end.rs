@@ -543,6 +543,18 @@ fn muting_and_microphone_control() {
     assert!(!sending());
     a.manpack.shared.with_wishes("one", |w| w.mic_open = true);
     wait("the open microphone", sending);
+    // Plugins can tell their own transmission from the user's
+    let user_talking = || a.manpack.shared.controls.user_talking.load(Relaxed);
+    assert!(!user_talking());
+    a.manpack.shared.controls.push_to_talk.store(true, Relaxed);
+    wait("the key", user_talking);
+    a.manpack.shared.with_wishes("one", |w| w.mic_open = false);
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(sending() && user_talking());
+    a.manpack.shared.controls.push_to_talk.store(false, Relaxed);
+    wait("the release", || !sending() && !user_talking());
+    a.manpack.shared.with_wishes("one", |w| w.mic_open = true);
+    wait("the open microphone", sending);
     // The user's own mute wins over a plugin
     a.manpack.set_mic_muted(true);
     wait("the mute", || !sending());

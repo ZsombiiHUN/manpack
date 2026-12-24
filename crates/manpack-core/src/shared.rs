@@ -63,6 +63,8 @@ pub struct Controls {
     mic_db: AtomicU32,
     speech: AtomicU32,
     pub transmitting: AtomicBool,
+    /// The user's own push-to-talk or voice activation is open, whatever plugins hold open
+    pub user_talking: AtomicBool,
 }
 
 impl Controls {

@@ -28,6 +28,7 @@ pub const CHANNEL_NAME: i32 = 1;
 pub const LOCAL_VOICE_ACTIVATION: i32 = 1;
 pub const LOCAL_USER_MIC_MUTED: i32 = 2;
 pub const LOCAL_DEAFENED: i32 = 3;
+pub const LOCAL_USER_TALKING: i32 = 4;
 
 type H = *const ManpackHost;
 

@@ -79,6 +79,8 @@ typedef uint32_t ManpackChannelId;
 #define MANPACK_LOCAL_VOICE_ACTIVATION 1 /* 1: voice activation or always on, 0: push-to-talk */
 #define MANPACK_LOCAL_USER_MIC_MUTED 2   /* muted by the user, not by a plugin */
 #define MANPACK_LOCAL_DEAFENED 3
+/* 1 while the user transmits by their own push-to-talk or voice activation, so not because of set_mic_open alone */
+#define MANPACK_LOCAL_USER_TALKING 4
 
 typedef struct ManpackHost {
     uint32_t size;        /* of this struct in the running Manpack */
