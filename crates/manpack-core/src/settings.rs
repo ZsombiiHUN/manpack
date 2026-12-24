@@ -191,6 +191,6 @@ mod tests {
             assert_eq!(password(&format!("password = '{foreign}'")), "", "{foreign}");
         }
         // Settings written before the list existed
-        assert!(toml::from_str::<Settings>("name = 'Old'").unwrap().recent_servers.is_empty());
+        assert_eq!(toml::from_str::<Settings>("name = 'Old'").unwrap().recent_servers, Vec::new());
     }
 }

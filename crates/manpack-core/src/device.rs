@@ -27,8 +27,8 @@ fn describe(device: &cpal::Device) -> Option<DeviceName> {
 /// All microphones and all speakers.
 pub fn list() -> (Vec<DeviceName>, Vec<DeviceName>) {
     let host = cpal::default_host();
-    let inputs = host.input_devices().map(|d| d.filter_map(|d| describe(&d)).collect()).unwrap_or_default();
-    let outputs = host.output_devices().map(|d| d.filter_map(|d| describe(&d)).collect()).unwrap_or_default();
+    let inputs = host.input_devices().map_or_default(|d| d.filter_map(|d| describe(&d)).collect());
+    let outputs = host.output_devices().map_or_default(|d| d.filter_map(|d| describe(&d)).collect());
     (inputs, outputs)
 }
 
@@ -48,7 +48,7 @@ type Broken = Arc<AtomicBool>;
 fn on_error(broken: &Broken) -> impl FnMut(cpal::Error) + Send + 'static {
     let broken = broken.clone();
     move |e| {
-        use cpal::ErrorKind::*;
+        use cpal::ErrorKind::{DeviceChanged, RealtimeDenied, Xrun};
         // These leave the stream running
         if !matches!(e.kind(), Xrun | RealtimeDenied | DeviceChanged) {
             broken.store(true, Relaxed);
@@ -123,7 +123,7 @@ fn build_output<T: SizedSample + FromSample<f32>>(
 impl Input {
     fn open(wanted: Option<&str>) -> Result<Self, String> {
         let device = find(wanted, cpal::default_host().default_input_device())?;
-        let name = describe(&device).map(|d| d.name).unwrap_or_default();
+        let name = describe(&device).map_or_default(|d| d.name);
         let supported = device.default_input_config().map_err(|e| e.to_string())?;
         let format = supported.sample_format();
         let config: cpal::StreamConfig = supported.into();
@@ -173,7 +173,7 @@ struct Output {
 impl Output {
     fn open(wanted: Option<&str>) -> Result<Self, String> {
         let device = find(wanted, cpal::default_host().default_output_device())?;
-        let name = describe(&device).map(|d| d.name).unwrap_or_default();
+        let name = describe(&device).map_or_default(|d| d.name);
         let supported = device.default_output_config().map_err(|e| e.to_string())?;
         let format = supported.sample_format();
         let config: cpal::StreamConfig = supported.into();

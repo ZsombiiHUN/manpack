@@ -36,7 +36,7 @@ pub fn name(key: u16) -> String {
         let scan = MapVirtualKeyW(key.into(), MAPVK_VK_TO_VSC_EX);
         let extended = (scan & 0xE000 != 0) || matches!(key, 0x21..=0x28 | 0x2D | 0x2E);
         let mut buffer = [0u16; 64];
-        let length = GetKeyNameTextW(((scan & 0xFF) << 16 | (extended as u32) << 24) as i32, buffer.as_mut_ptr(), 64);
+        let length = GetKeyNameTextW(((scan & 0xFF) << 16 | u32::from(extended) << 24) as i32, buffer.as_mut_ptr(), 64);
         String::from_utf16_lossy(&buffer[..length.max(0) as usize])
     };
     if text.is_empty() { format!("Key {key}") } else { text }

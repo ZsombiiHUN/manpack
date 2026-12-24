@@ -3,11 +3,11 @@
 //! - Every connection has a fresh X25519 key pair, signed with the user's identity ([`VoiceKey`]). A server
 //!   cannot pass off its own key as somebody else's.
 //! - Every talker encrypts with their own secret, and hands it to each person in the channel with HPKE (RFC 9180),
-//!   signed for that person and that connection.
-//! - Frames are sealed with AES-256-GCM. The nonce comes from the frame's sequence number.
-//! - When somebody joins, talkers step their secret forward through HKDF, so that the newcomer cannot open what was
-//!   said before; the others take the same step on their own. When somebody leaves, talkers start over with a new
-//!   secret, a few seconds later.
+//!   signed (Ed25519, RFC 8032) for that person and for both connections.
+//! - Frames are sealed with `SFrame` (RFC 9605), as its section 5.1 describes for such "sender keys".
+//! - When somebody joins, talkers step their secret forward, so that the newcomer cannot open what was said before;
+//!   the others take the same step on their own. When somebody leaves, talkers start over with a new secret, a few
+//!   seconds later.
 //!
 //! What the server still sees: who is in which channel, who talks when, and plugin messages.
 //!
@@ -15,8 +15,7 @@
 //! works together with a dishonest server could imitate them.
 
 use crate::identity::{Identity, verify};
-use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
-use aws_lc_rs::hkdf::{HKDF_SHA256, KeyType, Prk};
+use crate::sframe::{HASH, Header, Key, OVERHEAD, ratchet};
 use rustls::crypto::aws_lc_rs::hpke::DH_KEM_X25519_HKDF_SHA256_AES_256 as HPKE;
 use rustls::crypto::hpke::{EncapsulatedSecret, Hpke, HpkePrivateKey, HpkePublicKey};
 use serde::{Deserialize, Serialize};
@@ -24,17 +23,22 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 const KEY_CONTEXT: &[u8] = b"manpack voice key v1";
-const SECRET_CONTEXT: &[u8] = b"manpack voice secret v1";
-/// What sealing adds to a frame: the secret's number and the authentication tag.
-pub const SEAL_OVERHEAD: usize = 2 + 16;
-/// How many steps a listener follows at most. A talker only steps after having talked, so a listener falls
-/// behind only while they do not receive that talker.
-const MAX_STEPS: u16 = 512;
+const SECRET_CONTEXT: &[u8] = b"manpack voice secret v2";
+/// The most that sealing adds to a frame
+pub const SEAL_OVERHEAD: usize = OVERHEAD;
+/// How many bits of a key ID count the steps; the others count the secrets that were handed out
+const STEP_BITS: u32 = 8;
+const STEPS: u64 = 1 << STEP_BITS;
+/// What is further ahead lies behind, since the count goes round
+const MAX_STEPS: u64 = STEPS / 2 - 1;
 /// Secrets a listener keeps per talker, for frames that arrive late
 const KEPT: usize = 4;
 /// Frames older than this, compared to the newest, are a recording that somebody plays again. The jitter buffer
 /// drops what is more recent.
 const MAX_AGE: i32 = 500;
+/// Following a talker's steps is costly. After doing so in vain, a listener does not try again for this many frames,
+/// or forged ones could keep a PC busy.
+const REST: u32 = 100;
 
 /// A connection's public key for receiving voice secrets, and its owner's signature.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -69,70 +73,55 @@ impl VoiceKeyPair {
     }
 }
 
-struct Length(usize);
-
-impl KeyType for Length {
-    fn len(&self) -> usize {
-        self.0
-    }
-}
-
-fn derive<const N: usize>(secret: &[u8; 32], label: &[u8]) -> [u8; N] {
-    let mut out = [0; N];
-    Prk::new_less_safe(HKDF_SHA256, secret)
-        .expand(&[label], Length(N))
-        .and_then(|okm| okm.fill(&mut out))
-        .expect("HKDF can make this many bytes");
-    out
-}
-
 /// One of a talker's secrets, and what follows from it.
 struct Secret {
-    number: u16,
-    chain: [u8; 32],
-    key: LessSafeKey,
-    salt: [u8; 12],
+    base: [u8; HASH],
+    key: Key,
 }
 
 impl Secret {
-    fn new(number: u16, chain: [u8; 32]) -> Self {
-        let key = UnboundKey::new(&AES_256_GCM, &derive::<32>(&chain, b"manpack frame key")).expect("the key's length");
-        Self { number, chain, key: LessSafeKey::new(key), salt: derive(&chain, b"manpack frame salt") }
+    fn new(id: u64, base: [u8; HASH]) -> Self {
+        Self { key: Key::new(id, &base), base }
     }
 
-    fn next_chain(chain: &[u8; 32]) -> [u8; 32] {
-        derive(chain, b"manpack next secret")
+    fn fresh(generation: u64) -> Self {
+        Self::new(generation << STEP_BITS, std::array::from_fn(|_| rand::random()))
     }
 
-    fn nonce(&self, sequence: u32) -> Nonce {
-        let mut nonce = self.salt;
-        nonce.iter_mut().zip(sequence.to_le_bytes()).for_each(|(n, s)| *n ^= s);
-        Nonce::assume_unique_for_key(nonce)
+    fn generation(&self) -> u64 {
+        self.key.id() >> STEP_BITS
     }
 
-    fn open(&self, sequence: u32, last: bool, sealed: &[u8]) -> Option<Vec<u8>> {
-        let mut frame = sealed.to_vec();
-        let length = self.key.open_in_place(self.nonce(sequence), Aad::from([last as u8]), &mut frame).ok()?.len();
-        frame.truncate(length);
-        Some(frame)
+    /// How many steps lead from here to that key ID. None if it is not of this generation, or an earlier one.
+    fn steps_to(&self, id: u64) -> Option<u64> {
+        let steps = id.wrapping_sub(self.key.id()) % STEPS;
+        (id >> STEP_BITS == self.generation() && steps <= MAX_STEPS).then_some(steps)
+    }
+
+    fn after(&self, steps: u64) -> Self {
+        let step = (self.key.id() + steps) % STEPS;
+        let base = (0..steps).fold(self.base, |base, _| ratchet(&base));
+        Self::new(self.generation() << STEP_BITS | step, base)
     }
 }
 
 /// A talker's secret, to be sealed for each listener.
 pub struct SharedSecret {
-    number: u16,
-    chain: [u8; 32],
+    id: u64,
+    base: [u8; HASH],
 }
 
 impl SharedSecret {
+    const SIZE: usize = 8 + HASH;
+
     fn of(secret: &Secret) -> Self {
-        Self { number: secret.number, chain: secret.chain }
+        Self { id: secret.key.id(), base: secret.base }
     }
 
-    /// None if the listener's key is unusable.
-    pub fn seal_for(&self, identity: &Identity, listener: &VoiceKey) -> Option<Vec<u8>> {
-        let body = [&self.number.to_le_bytes()[..], &self.chain].concat();
-        let signature = identity.sign(&[SECRET_CONTEXT, &listener.key, &body]);
+    /// `own` is the talker's connection. None if the listener's key is unusable.
+    pub fn seal_for(&self, identity: &Identity, own: &VoiceKeyPair, listener: &VoiceKey) -> Option<Vec<u8>> {
+        let body = [&self.id.to_be_bytes()[..], &self.base].concat();
+        let signature = identity.sign(&[SECRET_CONTEXT, &own.public.key, &listener.key, &body]);
         let plain = [body, signature].concat();
         let (encapsulated, sealed) =
             HPKE.seal(SECRET_CONTEXT, &[], &plain, &HpkePublicKey(listener.key.to_vec())).ok()?;
@@ -143,14 +132,15 @@ impl SharedSecret {
 /// Seals our own voice.
 pub struct Talker {
     secret: Secret,
-    used: bool,
+    /// The last frame number sealed with it
+    used: Option<u32>,
     /// Handed out already, and in use from then on
     next: Option<(Instant, Secret)>,
 }
 
 impl Default for Talker {
     fn default() -> Self {
-        Self { secret: Secret::new(rand::random(), rand::random()), used: false, next: None }
+        Self { secret: Secret::fresh(0), used: None, next: None }
     }
 }
 
@@ -158,33 +148,26 @@ impl Talker {
     fn switch(&mut self, now: Instant) {
         if let Some((_, secret)) = self.next.take_if(|(from, _)| *from <= now) {
             self.secret = secret;
-            self.used = false;
+            self.used = None;
         }
     }
 
-    /// No sequence number may come twice in a talker's life.
-    pub fn seal(&mut self, sequence: u32, last: bool, frame: &[u8], now: Instant) -> Vec<u8> {
+    /// Sequence numbers must go up. None if this one does not: sealing two frames with one number would give both away.
+    pub fn seal(&mut self, sequence: u32, last: bool, frame: &[u8], now: Instant) -> Option<Vec<u8>> {
         self.switch(now);
-        self.used = true;
-        let mut sealed = Vec::with_capacity(frame.len() + SEAL_OVERHEAD);
-        sealed.extend_from_slice(&self.secret.number.to_le_bytes());
-        sealed.extend_from_slice(frame);
-        let tag = self
-            .secret
-            .key
-            .seal_in_place_separate_tag(self.secret.nonce(sequence), Aad::from([last as u8]), &mut sealed[2..])
-            .expect("a frame is never too long for AES-GCM");
-        sealed.extend_from_slice(tag.as_ref());
-        sealed
+        if self.used.is_some_and(|used| used >= sequence) {
+            return None;
+        }
+        self.used = Some(sequence);
+        Some(self.secret.key.seal(sequence.into(), &[last.into()], frame))
     }
 
     /// Somebody joined: they must not be able to open what was said before.
     pub fn step(&mut self, now: Instant) {
         self.switch(now);
-        if self.used {
-            let chain = Secret::next_chain(&self.secret.chain);
-            self.secret = Secret::new(self.secret.number.wrapping_add(1), chain);
-            self.used = false;
+        if self.used.is_some() {
+            self.secret = self.secret.after(1);
+            self.used = None;
         }
     }
 
@@ -192,9 +175,8 @@ impl Talker {
     /// used after `pause`.
     pub fn renew(&mut self, now: Instant, pause: Duration) -> SharedSecret {
         self.switch(now);
-        // Far enough that nobody takes it for steps from an earlier one
-        let newest = self.next.as_ref().map_or(self.secret.number, |(_, next)| next.number);
-        let secret = Secret::new(newest.wrapping_add(MAX_STEPS * 2), rand::random());
+        let newest = self.next.as_ref().map_or(&self.secret, |(_, next)| next).generation();
+        let secret = Secret::fresh(newest + 1);
         let shared = SharedSecret::of(&secret);
         self.next = Some((now + pause, secret));
         self.switch(now);
@@ -215,57 +197,69 @@ pub struct Listener {
     secrets: VecDeque<Secret>,
     /// The newest frame opened so far
     newest: Option<u32>,
+    /// Frames to go before following steps again
+    rest: u32,
 }
 
 impl Listener {
-    /// Takes in what [`SharedSecret::seal_for`] made. False if it is not from this identity, or not for us.
-    pub fn accept(&mut self, own: &VoiceKeyPair, talker: &[u8; 32], shared: &[u8]) -> bool {
+    /// Takes in what [`SharedSecret::seal_for`] made. False if it is not from this identity and connection, or not
+    /// for us.
+    pub fn accept(&mut self, own: &VoiceKeyPair, talker: &[u8; 32], talker_key: &VoiceKey, shared: &[u8]) -> bool {
         let Some((encapsulated, sealed)) = shared.split_at_checked(32) else { return false };
         let encapsulated = EncapsulatedSecret(encapsulated.to_vec());
         let Ok(plain) = HPKE.open(&encapsulated, SECRET_CONTEXT, &[], sealed, &own.private) else {
             return false;
         };
-        let Some((body, signature)) = plain.split_at_checked(34) else { return false };
-        if !verify(talker, &[SECRET_CONTEXT, &own.public.key, body], signature) {
+        let Some((body, signature)) = plain.split_at_checked(SharedSecret::SIZE) else { return false };
+        if !verify(talker, &[SECRET_CONTEXT, &talker_key.key, &own.public.key, body], signature) {
             return false;
         }
-        let number = u16::from_le_bytes([body[0], body[1]]);
-        self.keep(Secret::new(number, body[2..].try_into().expect("32 bytes")));
+        let Some((id, base)) = body.split_first_chunk() else { return false };
+        let Ok(base) = base.try_into() else { return false };
+        self.keep(Secret::new(u64::from_be_bytes(*id), base));
         true
     }
 
     fn keep(&mut self, secret: Secret) {
-        self.secrets.retain(|s| s.number != secret.number);
+        self.secrets.retain(|s| s.key.id() != secret.key.id());
         self.secrets.push_front(secret);
         self.secrets.truncate(KEPT);
     }
 
-    /// None if it was damaged, forged or recorded earlier, or if the secret has not arrived yet.
-    pub fn open(&mut self, sequence: u32, last: bool, sealed: &[u8]) -> Option<Vec<u8>> {
-        let ahead = self.newest.map_or(1, |newest| sequence.wrapping_sub(newest) as i32);
+    /// The frame and its number. None if it was damaged, forged or recorded earlier, or if the secret has not arrived
+    /// yet.
+    pub fn open(&mut self, last: bool, sealed: &[u8]) -> Option<(u32, Vec<u8>)> {
+        let header = Header::decode(sealed)?;
+        let sequence = u32::try_from(header.counter).ok()?;
+        let ahead = self.newest.map_or(1, |newest| sequence.wrapping_sub(newest).cast_signed());
         if ahead < -MAX_AGE {
             return None;
         }
-        let frame = self.unseal(sequence, last, sealed)?;
+        self.rest = self.rest.saturating_sub(1);
+        let frame = self.unseal(header, last, sealed)?;
         if ahead > 0 {
             self.newest = Some(sequence);
         }
-        Some(frame)
+        Some((sequence, frame))
     }
 
-    fn unseal(&mut self, sequence: u32, last: bool, sealed: &[u8]) -> Option<Vec<u8>> {
-        let (number, frame) = sealed.split_at_checked(2)?;
-        let number = u16::from_le_bytes([number[0], number[1]]);
-        if let Some(secret) = self.secrets.iter().find(|s| s.number == number) {
-            return secret.open(sequence, last, frame);
+    fn unseal(&mut self, header: Header, last: bool, sealed: &[u8]) -> Option<Vec<u8>> {
+        let metadata = [last.into()];
+        if let Some(secret) = self.secrets.iter().find(|s| s.key.id() == header.key_id) {
+            return secret.key.open(header, &metadata, sealed);
+        }
+        if self.rest > 0 {
+            return None;
         }
         // The talker stepped forward since
-        let steps = |s: &Secret| number.wrapping_sub(s.number);
-        let nearest = self.secrets.iter().min_by_key(|s| steps(s)).filter(|s| steps(s) <= MAX_STEPS)?;
-        let chain = (0..steps(nearest)).fold(nearest.chain, |chain, _| Secret::next_chain(&chain));
-        let secret = Secret::new(number, chain);
+        let from = |s| Some((Secret::steps_to(s, header.key_id)?, s));
+        let (steps, nearest) = self.secrets.iter().filter_map(from).min_by_key(|(steps, _)| *steps)?;
+        let secret = nearest.after(steps);
         // Anybody can write a number; only the right secret opens the frame
-        let frame = secret.open(sequence, last, frame)?;
+        let Some(frame) = secret.key.open(header, &metadata, sealed) else {
+            self.rest = REST;
+            return None;
+        };
         self.keep(secret);
         Some(frame)
     }
@@ -295,8 +289,8 @@ mod tests {
         }
 
         fn accepts(&self, listener: &mut Listener, secret: &SharedSecret, from: &Person) -> bool {
-            let sealed = secret.seal_for(&from.identity, self.keys.public()).unwrap();
-            listener.accept(&self.keys, &from.identity.public_key(), &sealed)
+            let sealed = secret.seal_for(&from.identity, &from.keys, self.keys.public()).unwrap();
+            listener.accept(&self.keys, &from.identity.public_key(), from.keys.public(), &sealed)
         }
     }
 
@@ -306,19 +300,18 @@ mod tests {
         let (a, b) = (Person::new(), Person::new());
         let mut talker = Talker::default();
         let mut listener = b.hears(&talker, &a);
-        let sealed = talker.seal(7, false, b"voice", now);
-        assert_eq!(sealed.len(), 5 + SEAL_OVERHEAD);
-        assert_eq!(listener.open(7, false, &sealed).as_deref(), Some(&b"voice"[..]));
-        assert_eq!(listener.open(8, false, &sealed), None);
-        assert_eq!(listener.open(7, true, &sealed), None);
+        let sealed = talker.seal(7, false, b"voice", now).unwrap();
+        assert!(sealed.len() <= 5 + SEAL_OVERHEAD);
+        assert_eq!(listener.open(false, &sealed), Some((7, b"voice".to_vec())));
+        assert_eq!(listener.open(true, &sealed), None);
         for i in 0..sealed.len() {
             let mut changed = sealed.clone();
             changed[i] ^= 1;
-            assert_eq!(listener.open(7, false, &changed), None);
+            assert_eq!(listener.open(false, &changed), None);
         }
-        assert_eq!(listener.open(7, false, &[]), None);
+        assert_eq!(listener.open(false, &[]), None);
         // Failed attempts leave the listener as it was
-        assert_eq!(listener.open(7, false, &sealed).as_deref(), Some(&b"voice"[..]));
+        assert_eq!(listener.open(false, &sealed), Some((7, b"voice".to_vec())));
     }
 
     #[test]
@@ -327,30 +320,30 @@ mod tests {
         let (a, b, c) = (Person::new(), Person::new(), Person::new());
         let mut talker = Talker::default();
         let mut early = b.hears(&talker, &a);
-        let past = talker.seal(1, false, b"past", now);
+        let past = talker.seal(1, false, b"past", now).unwrap();
         talker.step(now);
         let mut late = c.hears(&talker, &a);
-        let present = talker.seal(2, false, b"present", now);
-        assert_eq!(late.open(1, false, &past), None);
-        assert!(late.open(2, false, &present).is_some());
+        let present = talker.seal(2, false, b"present", now).unwrap();
+        assert_eq!(late.open(false, &past), None);
+        assert!(late.open(false, &present).is_some());
         // Without another message, and also when the packets arrive in the wrong order
-        assert!(early.open(2, false, &present).is_some());
-        assert!(early.open(1, false, &past).is_some());
+        assert!(early.open(false, &present).is_some());
+        assert!(early.open(false, &past).is_some());
 
         let pause = Duration::from_secs(1);
         let secret = talker.renew(now, pause);
         assert!(c.accepts(&mut late, &secret, &a));
         // Until everybody has the new secret, the old one stays in use, and somebody may even join
         talker.step(now);
-        let meanwhile = talker.seal(3, false, b"meanwhile", now);
-        assert!(early.open(3, false, &meanwhile).is_some());
-        assert!(late.open(3, false, &meanwhile).is_some());
+        let meanwhile = talker.seal(3, false, b"meanwhile", now).unwrap();
+        assert!(early.open(false, &meanwhile).is_some());
+        assert!(late.open(false, &meanwhile).is_some());
         let mut newest = b.hears(&talker, &a);
-        let future = talker.seal(4, false, b"future", now + pause);
-        assert_eq!(early.open(4, false, &future), None);
-        assert!(late.open(4, false, &future).is_some());
-        assert!(newest.open(4, false, &future).is_some());
-        assert!(late.open(2, false, &present).is_some());
+        let future = talker.seal(4, false, b"future", now + pause).unwrap();
+        assert_eq!(early.open(false, &future), None);
+        assert!(late.open(false, &future).is_some());
+        assert!(newest.open(false, &future).is_some());
+        assert!(late.open(false, &present).is_some());
     }
 
     #[test]
@@ -362,13 +355,13 @@ mod tests {
         for _ in 0..100_000 {
             talker.step(now);
         }
-        assert!(listener.open(1, false, &talker.seal(1, false, b"x", now)).is_some());
-        for n in 0..MAX_STEPS as u32 - 1 {
+        assert!(listener.open(false, &talker.seal(1, false, b"x", now).unwrap()).is_some());
+        for n in 0..u32::try_from(MAX_STEPS).unwrap() - 1 {
             talker.step(now);
-            talker.seal(n + 2, false, b"unheard", now);
+            talker.seal(n + 2, false, b"unheard", now).unwrap();
         }
         talker.step(now);
-        assert!(listener.open(9999, false, &talker.seal(9999, false, b"x", now)).is_some());
+        assert!(listener.open(false, &talker.seal(9999, false, b"x", now).unwrap()).is_some());
     }
 
     #[test]
@@ -377,13 +370,17 @@ mod tests {
         assert!(b.keys.public().is_from(&b.identity.public_key()));
         assert!(!server.keys.public().is_from(&b.identity.public_key()));
         let secret = |talker: Talker| talker.live().remove(0);
-        let for_b = secret(Talker::default()).seal_for(&a.identity, b.keys.public()).unwrap();
+        let for_b = secret(Talker::default()).seal_for(&a.identity, &a.keys, b.keys.public()).unwrap();
         // It cannot read it, and cannot give B a secret in A's name
-        assert!(!Listener::default().accept(&server.keys, &a.identity.public_key(), &for_b));
-        let forged = secret(Talker::default()).seal_for(&server.identity, b.keys.public()).unwrap();
-        assert!(!Listener::default().accept(&b.keys, &a.identity.public_key(), &forged));
+        assert!(!Listener::default().accept(&server.keys, &a.identity.public_key(), a.keys.public(), &for_b));
+        let forged = secret(Talker::default()).seal_for(&server.identity, &server.keys, b.keys.public()).unwrap();
+        assert!(!Listener::default().accept(&b.keys, &a.identity.public_key(), a.keys.public(), &forged));
+        // Nor pass off one from A's earlier connection
+        let later = VoiceKeyPair::generate(&a.identity).unwrap();
+        assert!(!Listener::default().accept(&b.keys, &a.identity.public_key(), later.public(), &for_b));
+        assert!(Listener::default().accept(&b.keys, &a.identity.public_key(), a.keys.public(), &for_b));
         for damaged in [&for_b[..31], &for_b[..60], &[]] {
-            assert!(!Listener::default().accept(&b.keys, &a.identity.public_key(), damaged));
+            assert!(!Listener::default().accept(&b.keys, &a.identity.public_key(), a.keys.public(), damaged));
         }
     }
 
@@ -393,10 +390,38 @@ mod tests {
         let (a, b) = (Person::new(), Person::new());
         let mut talker = Talker::default();
         let mut listener = b.hears(&talker, &a);
-        let old = talker.seal(u32::MAX - 100, false, b"attack at dawn", now);
-        assert!(listener.open(u32::MAX - 100, false, &old).is_some());
-        // The numbers may wrap around in between
-        assert!(listener.open(600, false, &talker.seal(600, false, b"x", now)).is_some());
-        assert_eq!(listener.open(u32::MAX - 100, false, &old), None);
+        let old = talker.seal(u32::MAX - 100, false, b"attack at dawn", now).unwrap();
+        assert!(listener.open(false, &old).is_some());
+        // The numbers may wrap around in between, though not under one key
+        assert_eq!(talker.seal(600, false, b"x", now), None);
+        talker.step(now);
+        assert!(listener.open(false, &talker.seal(600, false, b"x", now).unwrap()).is_some());
+        assert_eq!(listener.open(false, &old), None);
+    }
+
+    #[test]
+    fn a_number_is_never_used_twice() {
+        let now = Instant::now();
+        let mut talker = Talker::default();
+        assert!(talker.seal(5, false, b"a", now).is_some());
+        assert_eq!(talker.seal(5, false, b"b", now), None);
+        assert_eq!(talker.seal(4, false, b"b", now), None);
+        assert!(talker.seal(6, false, b"b", now).is_some());
+    }
+
+    #[test]
+    fn forged_steps_are_followed_only_now_and_then() {
+        let now = Instant::now();
+        let (a, b) = (Person::new(), Person::new());
+        let mut talker = Talker::default();
+        let mut listener = b.hears(&talker, &a);
+        let forged = Key::new(MAX_STEPS, b"a guess").seal(1, &[0], b"x");
+        assert_eq!((listener.open(false, &forged), listener.rest), (None, REST));
+        talker.seal(1, false, b"x", now).unwrap();
+        talker.step(now);
+        let opened =
+            (0..REST).filter(|n| listener.open(false, &talker.seal(n + 2, false, b"x", now).unwrap()).is_some());
+        assert_eq!(opened.count(), 1);
+        assert_eq!(listener.secrets.len(), 2);
     }
 }

@@ -129,7 +129,9 @@ fn describe(e: &quinn::ConnectionError) -> String {
     match e {
         quinn::ConnectionError::TimedOut => "The server stopped answering".into(),
         quinn::ConnectionError::ApplicationClosed(close) => {
-            format!("Disconnected: {}", String::from_utf8_lossy(&close.reason))
+            let mut reason = String::from_utf8_lossy(&close.reason).into_owned();
+            tidy(&mut reason, MAX_TOPIC);
+            format!("Disconnected: {reason}")
         }
         e => e.to_string(),
     }
@@ -151,7 +153,7 @@ async fn login(
 ) -> Result<(quinn::Connection, quinn::RecvStream, Arc<VoiceCrypto>), Failure> {
     let connection = dial(address).await?;
     let fingerprint = peer_fingerprint(&connection).ok_or_else(|| temporary("the server has no certificate"))?;
-    let known = parse_address(address).map(|(host, port)| format!("{host}:{port}")).unwrap_or_default();
+    let known = parse_address(address).map_or_default(|(host, port)| format!("{host}:{port}"));
     match shared.settings().known_servers.get(&known) {
         Some(expected) if *expected != fingerprint => {
             connection.close(0u32.into(), b"");
@@ -168,18 +170,30 @@ async fn login(
     let binding = session_binding(&connection).ok_or_else(|| temporary("secure login failed"))?;
     let (mut send, mut recv) = connection.open_bi().await.map_err(|e| temporary(describe(&e)))?;
     let crypto = Arc::new(VoiceCrypto::new(identity.clone()).ok_or_else(|| temporary("could not make voice keys"))?);
-    let hello = identity.hello(&shared.settings().name, password, &binding, crypto.public().clone());
+    let key = {
+        let (password, server) = (password.to_owned(), fingerprint.clone());
+        tokio::task::spawn_blocking(move || PasswordKey::new(&password, &server)).await.map_err(temporary)?
+    };
+    let hello = identity.hello(&shared.settings().name, key.as_ref(), &binding, crypto.public().clone());
     manpack_proto::send(&mut send, &ClientMessage::Version(PROTOCOL_VERSION)).await.map_err(temporary)?;
     manpack_proto::send(&mut send, &ClientMessage::Hello(hello)).await.map_err(temporary)?;
-    let answer = tokio::time::timeout(CONNECT_TIME, manpack_proto::recv(&mut recv, MAX_SERVER_MESSAGE))
-        .await
-        .map_err(|_| temporary("the server did not answer the login"))?
-        .map_err(temporary)?;
+    let mut answer: ServerMessage =
+        tokio::time::timeout(CONNECT_TIME, manpack_proto::recv(&mut recv, MAX_SERVER_MESSAGE))
+            .await
+            .map_err(|_| temporary("the server did not answer the login"))?
+            .map_err(temporary)?;
+    answer.tidy();
     match answer {
         ServerMessage::Welcome { you, server_name, may_create_channels, channels, clients } => {
             let (sender, mut queue) = mpsc::unbounded_channel();
             // Queue our state before anyone else can send, so that it comes first
-            let link = Link { sender, connection: connection.clone(), binding, crypto: crypto.clone() };
+            let link = Link {
+                sender,
+                connection: connection.clone(),
+                binding,
+                fingerprint: fingerprint.clone(),
+                crypto: crypto.clone(),
+            };
             shared.set_link(Some(link));
             shared.send_status();
             for (plugin, value) in shared.published_data() {
@@ -219,10 +233,13 @@ async fn online(
     crypto: &VoiceCrypto,
 ) -> Failure {
     let control = async {
-        crypto.enter(shared, &shared.with_model(|m| m.others_in_own_channel())).await;
+        crypto.enter(shared, &shared.with_model(super::shared::Model::others_in_own_channel)).await;
         loop {
-            match manpack_proto::recv(&mut recv, MAX_SERVER_MESSAGE).await {
-                Ok(message) => apply(shared, crypto, message).await,
+            match manpack_proto::recv::<ServerMessage>(&mut recv, MAX_SERVER_MESSAGE).await {
+                Ok(mut message) => {
+                    message.tidy();
+                    apply(shared, crypto, message).await;
+                }
                 Err(e) => break e.to_string(),
             }
         }
@@ -231,8 +248,10 @@ async fn online(
         loop {
             match connection.read_datagram().await {
                 Ok(datagram) => {
-                    if let Some(voice) = RelayedVoice::decode(&datagram).and_then(|v| crypto.open(shared, v)) {
-                        let _ = shared.audio.send(AudioEvent::Voice(voice));
+                    if let Some(voice) = RelayedVoice::decode(&datagram)
+                        && let Some(frame) = crypto.open(shared, voice.from, &voice.packet)
+                    {
+                        let _ = shared.audio.send(AudioEvent::Voice(voice.from, frame));
                     }
                 }
                 Err(e) => break describe(&e),
@@ -246,7 +265,7 @@ async fn online(
     };
     match connection.close_reason() {
         Some(quinn::ConnectionError::ApplicationClosed(close)) => {
-            let text = format!("Disconnected: {}", String::from_utf8_lossy(&close.reason));
+            let text = describe(&quinn::ConnectionError::ApplicationClosed(close.clone()));
             // Coming back would throw out the other session in turn, for ever, or defy an admin
             if close.error_code == CLOSE_REPLACED.into() || close.error_code == CLOSE_REMOVED.into() {
                 Failure::Final(Connection::Failed(text))
@@ -271,7 +290,12 @@ async fn apply(shared: &Shared, crypto: &VoiceCrypto, message: ServerMessage) {
             None
         }
         ServerMessage::ChannelAdded(info) => {
-            shared.change_model(|m| m.channels.push(info));
+            shared.change_model(|m| {
+                m.channels.retain(|c| c.id != info.id);
+                if m.channels.len() < MAX_CHANNELS {
+                    m.channels.push(info);
+                }
+            });
             None
         }
         ServerMessage::ChannelRemoved { channel } => {
@@ -303,7 +327,7 @@ async fn apply(shared: &Shared, crypto: &VoiceCrypto, message: ServerMessage) {
                 .change_model(|m| m.clients.get_mut(&client).map(|c| std::mem::replace(&mut c.info.channel, channel)));
             let here = own_channel();
             if client == shared.with_model(|m| m.own_id) {
-                crypto.enter(shared, &shared.with_model(|m| m.others_in_own_channel())).await;
+                crypto.enter(shared, &shared.with_model(super::shared::Model::others_in_own_channel)).await;
             } else if here == Some(channel) {
                 crypto.welcome(shared, client).await;
             } else if here == from {

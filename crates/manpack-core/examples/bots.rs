@@ -1,5 +1,6 @@
 //! Company for testing alone: `bots <server> <speech.wav> [count]` (48 kHz, 16-bit, mono).
 //! Each bot repeats the recording, taking turns.
+#![allow(clippy::unwrap_used, clippy::panic, reason = "a test or tool may fail loudly")]
 
 use manpack_core::Manpack;
 use manpack_core::dsp::to_f32;

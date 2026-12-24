@@ -1,3 +1,10 @@
-# The programs carry Microsoft's C runtime inside, so they start on a PC that never installed it
+# - DEPENDENTLOADFLAG: the DLLs the programs need come from Windows' own folder only, not from the one they are started
+#   from, where a download could lie
+# - control-flow-guard: a memory error is harder to turn into running other code
+# - crt-static: The programs carry Microsoft's C runtime inside, so they start on a PC that never installed it
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = [
+    "-C", "target-feature=+crt-static",
+    "-C", "control-flow-guard=yes",
+    "-C", "link-arg=/DEPENDENTLOADFLAG:0x800",
+]

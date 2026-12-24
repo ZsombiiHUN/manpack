@@ -6,7 +6,6 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-bytes.workspace = true
 cpal = "0.18"
 libloading = "0.9"
 manpack-plugin-api.workspace = true
@@ -28,3 +27,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 manpack-plugin-api.workspace = true
 cc = "1"
 manpack-server = { path = "../manpack-server" }
+
+[lints]
+workspace = true

@@ -1,5 +1,6 @@
 //! Keeps passwords in the settings file unreadable to anybody but this Windows user on this PC.
 
+use manpack_proto::{hex, unhex};
 use serde::{Deserialize, Deserializer, Serializer};
 
 const PREFIX: &str = "protected:";
@@ -9,18 +10,15 @@ pub fn serialize<S: Serializer>(password: &str, serializer: S) -> Result<S::Ok, 
         return serializer.serialize_str("");
     }
     let sealed = protect(password.as_bytes()).ok_or_else(|| serde::ser::Error::custom("cannot protect a password"))?;
-    let hex: String = sealed.iter().map(|b| format!("{b:02x}")).collect();
-    serializer.serialize_str(&format!("{PREFIX}{hex}"))
+    serializer.serialize_str(&format!("{PREFIX}{}", hex(&sealed)))
 }
 
 /// Also takes a plain password, from older settings or typed in by hand. One that this user cannot read, for example
 /// from another PC, is forgotten.
 pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     let text = String::deserialize(deserializer)?;
-    let Some(hex) = text.strip_prefix(PREFIX) else { return Ok(text) };
-    let sealed: Option<Vec<u8>> =
-        hex.as_bytes().chunks(2).map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()).collect();
-    let password = sealed.and_then(|s| unprotect(&s)).and_then(|p| String::from_utf8(p).ok());
+    let Some(sealed) = text.strip_prefix(PREFIX) else { return Ok(text) };
+    let password = unhex(sealed).and_then(|s| unprotect(&s)).and_then(|p| String::from_utf8(p).ok());
     Ok(password.unwrap_or_default())
 }
 
@@ -47,9 +45,25 @@ fn dpapi(data: &[u8], protect: bool) -> Option<Vec<u8>> {
     // that is ours to free.
     unsafe {
         let done = if protect {
-            CryptProtectData(&input, null(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output)
+            CryptProtectData(
+                &raw const input,
+                null(),
+                null(),
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &raw mut output,
+            )
         } else {
-            CryptUnprotectData(&input, null_mut(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output)
+            CryptUnprotectData(
+                &raw const input,
+                null_mut(),
+                null(),
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &raw mut output,
+            )
         };
         if done == 0 || output.pbData.is_null() {
             return None;

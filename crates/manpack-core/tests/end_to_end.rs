@@ -1,4 +1,5 @@
 //! Real server, real connections, real codec; only the audio devices are simulated.
+#![allow(clippy::unwrap_used, clippy::panic, reason = "a test or tool may fail loudly")]
 
 use manpack_core::proto::{FRAME, generate_certificate};
 use manpack_core::settings::{MicMode, Profile, Settings};
@@ -40,14 +41,14 @@ fn config() -> Config {
 }
 
 impl TestServer {
-    fn start(config: Config, certificate: (Vec<u8>, Vec<u8>)) -> Self {
+    fn start(config: &Config, certificate: (Vec<u8>, Vec<u8>)) -> Self {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let server = runtime.block_on(async { Server::start(config, certificate.0, certificate.1) }).unwrap();
         Self { address: server.address(), server: Some(server), runtime }
     }
 
     fn new() -> Self {
-        Self::start(config(), generate_certificate().unwrap())
+        Self::start(&config(), generate_certificate().unwrap())
     }
 
     fn stop(mut self) {
@@ -93,7 +94,7 @@ impl Peer {
                     if stop.load(Relaxed) {
                         break;
                     }
-                    let on = tone.load(Relaxed) as u8 as f32;
+                    let on = f32::from(u8::from(tone.load(Relaxed)));
                     let mut block: [f32; FRAME] = std::array::from_fn(|i| {
                         let t = (sample + i as u32) as f32 / 48_000.0;
                         on * 0.3 * (2.0 * std::f32::consts::PI * 440.0 * t).sin()
@@ -178,7 +179,7 @@ fn talking_channels_volume_and_deafening() {
         ],
         ..config()
     };
-    let server = TestServer::start(config, generate_certificate().unwrap());
+    let server = TestServer::start(&config, generate_certificate().unwrap());
     let (a, b) = (Peer::new("Ann"), Peer::new("Ann"));
     a.connect(server.address);
     b.connect(server.address);
@@ -257,7 +258,7 @@ fn delay_through_the_whole_chain_is_small() {
 #[test]
 fn passwords_identity_and_certificates() {
     let certificate = generate_certificate().unwrap();
-    let server = TestServer::start(Config { password: "pw".into(), max_clients: 2, ..config() }, certificate.clone());
+    let server = TestServer::start(&Config { password: "pw".into(), max_clients: 2, ..config() }, certificate.clone());
     let a = Peer::new("a");
     let address = server.address.to_string();
     let failed = |p: &Peer| matches!(p.connection(), Connection::Failed(_));
@@ -294,7 +295,7 @@ fn passwords_identity_and_certificates() {
     b.manpack.disconnect();
     let port = server.address;
     server.stop();
-    let server = TestServer::start(Config { listen: port, ..config() }, generate_certificate().unwrap());
+    let server = TestServer::start(&Config { listen: port, ..config() }, generate_certificate().unwrap());
     b.manpack.connect(&address, "");
     wait("the warning", || matches!(b.connection(), Connection::Untrusted { .. }));
     let Connection::Untrusted { address: known, fingerprint } = b.connection() else { unreachable!() };
@@ -307,7 +308,7 @@ fn passwords_identity_and_certificates() {
 #[test]
 fn reconnects_after_a_server_restart() {
     let certificate = generate_certificate().unwrap();
-    let server = TestServer::start(config(), certificate.clone());
+    let server = TestServer::start(&config(), certificate.clone());
     let (a, b) = (Peer::new("a"), Peer::new("b"));
     a.connect(server.address);
     b.connect(server.address);
@@ -316,7 +317,7 @@ fn reconnects_after_a_server_restart() {
     wait("noticing it", || matches!(a.connection(), Connection::Connecting { lost: Some(_), .. }));
     assert_eq!(a.sees(), 0);
     std::thread::sleep(Duration::from_millis(500));
-    let _server = TestServer::start(Config { listen: address, ..config() }, certificate);
+    let _server = TestServer::start(&Config { listen: address, ..config() }, certificate);
     a.wait_online();
     b.wait_online();
     wait("both to be back", || a.sees() == 2 && b.sees() == 2);
@@ -614,7 +615,7 @@ fn channels_inside_channels_and_temporary_ones() {
         ],
         ..config()
     };
-    let server = TestServer::start(config, generate_certificate().unwrap());
+    let server = TestServer::start(&config, generate_certificate().unwrap());
     let (a, b) = (Peer::new("a"), Peer::new("b"));
     a.connect(server.address);
     b.connect(server.address);
@@ -624,8 +625,7 @@ fn channels_inside_channels_and_temporary_ones() {
             m.channel_tree().iter().map(|(depth, c)| format!("{depth}{}", c.name)).collect::<Vec<_>>().join(" ")
         })
     };
-    let channel =
-        |p: &Peer| p.manpack.shared.with_model(|m| m.own_channel().map(|c| c.name.clone()).unwrap_or_default());
+    let channel = |p: &Peer| p.manpack.shared.with_model(|m| m.own_channel().map_or_default(|c| c.name.clone()));
     assert_eq!(tree(&a), "0Lobby 0Ops 1Small");
     a.manpack.join_channel(3, "");
     wait("the move", || channel(&a) == "Small");
@@ -662,7 +662,7 @@ fn admins_kick_ban_and_unban() {
     let start = |listen: SocketAddr, certificate: &(Vec<u8>, Vec<u8>)| {
         let admins = vec![admin.manpack.uid()];
         let ban_file = Some(folder.0.join("bans.toml"));
-        TestServer::start(Config { listen, admins, ban_file, ..config() }, certificate.clone())
+        TestServer::start(&Config { listen, admins, ban_file, ..config() }, certificate.clone())
     };
     let certificate = generate_certificate().unwrap();
     let server = start("127.0.0.1:0".parse().unwrap(), &certificate);
@@ -672,7 +672,7 @@ fn admins_kick_ban_and_unban() {
     }
     wait("all to see each other", || [&admin, &b, &c].iter().all(|p| p.sees() == 3));
     let id = |p: &Peer| p.manpack.shared.with_model(|m| m.own_id);
-    let is_admin = |p: &Peer| p.manpack.shared.with_model(|m| m.is_admin());
+    let is_admin = |p: &Peer| p.manpack.shared.with_model(manpack_core::Model::is_admin);
     let bans = || admin.manpack.shared.with_model(|m| m.bans.iter().map(|b| b.name.clone()).collect::<Vec<_>>());
     let failed = |p: &Peer, text: &str| {
         wait(text, || matches!(p.connection(), Connection::Failed(reason) if reason.contains(text)));

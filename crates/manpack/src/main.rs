@@ -40,8 +40,12 @@ fn run() -> Result<(), manpack_core::Error> {
             .with_min_inner_size([360.0, 440.0]),
         ..Default::default()
     };
-    eframe::run_native("Manpack", options, Box::new(|cc| Ok(Box::new(app::App::new(cc, manpack, connect_to)))))
-        .map_err(|e| e.to_string().into())
+    eframe::run_native(
+        "Manpack",
+        options,
+        Box::new(|cc| Ok(Box::new(app::App::new(cc, manpack, connect_to.as_deref())))),
+    )
+    .map_err(|e| e.to_string().into())
 }
 
 #[cfg(windows)]

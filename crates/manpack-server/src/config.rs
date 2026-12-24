@@ -14,6 +14,8 @@ pub struct Config {
     pub listen: SocketAddr,
     pub password: String,
     pub max_clients: u16,
+    /// From one internet connection; 0 for no limit
+    pub max_per_address: u16,
     /// Users may make channels of their own, which vanish when empty.
     pub temporary_channels: bool,
     /// UIDs of the people who may kick and ban
@@ -60,6 +62,7 @@ impl Default for Config {
             listen: ([0, 0, 0, 0], manpack_proto::DEFAULT_PORT).into(),
             password: String::new(),
             max_clients: 100,
+            max_per_address: 16,
             temporary_channels: true,
             admins: Vec::new(),
             ban_file: None,
@@ -87,6 +90,11 @@ listen = "0.0.0.0:24800"
 password = ""
 
 max_clients = 100
+
+# Players from one internet connection, so that nobody fills the server alone. The server also slows down whoever logs
+# in or tries passwords again and again from one address. Set this to 0, which switches all of that off, if a proxy or
+# tunnel in front of the server gives all players the same address.
+max_per_address = 16
 
 # Players may make channels of their own. They vanish when the last person leaves.
 temporary_channels = true

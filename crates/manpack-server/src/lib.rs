@@ -1,28 +1,37 @@
 //! The Manpack server: tracks who is in which channel and relays voice and plugin messages there.
 //! It never decodes voice.
 
+#![forbid(unsafe_code)]
+// Everything here may come from a stranger
+#![warn(clippy::indexing_slicing, clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+
 mod bans;
 mod config;
 mod limit;
 mod state;
+mod visitors;
 
 pub use config::{Channel, Config, Error};
 
-use limit::{Bucket, LossMeter};
+use limit::{Bucket, LossMeter, Rations};
 use manpack_proto::*;
-use state::{Session, State, User};
+use state::{Passwords, Refusal, Session, State, User};
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::Ordering::Acquire;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::{Semaphore, mpsc};
+use visitors::Visitors;
 
 const LOGIN_TIME: Duration = Duration::from_secs(10);
 /// Messages waiting for one client. A client this far behind is dropped.
 const QUEUE: usize = 4096;
 /// Connections that have not logged in yet.
-const MAX_LOGINS: usize = 64;
+const MAX_LOGINS: usize = 256;
+/// Threads that turn the passwords in the settings into keys; each needs 64 MB
+const PASSWORD_THREADS: usize = 4;
 
 pub struct Server {
     endpoint: quinn::Endpoint,
@@ -37,7 +46,7 @@ pub fn load_certificate(folder: &Path) -> Result<(Vec<u8>, Vec<u8>), Error> {
         (true, true) => Ok((std::fs::read(cert_path)?, std::fs::read(key_path)?)),
         (false, false) => {
             let (cert, key) = generate_certificate()?;
-            std::fs::write(key_path, &key)?;
+            write_secret(&key_path, &key)?;
             std::fs::write(cert_path, &cert)?;
             Ok((cert, key))
         }
@@ -46,32 +55,71 @@ pub fn load_certificate(folder: &Path) -> Result<(Vec<u8>, Vec<u8>), Error> {
     }
 }
 
+/// Only the server's own user may read it. On Windows the folder decides that.
+fn write_secret(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::io::Write::write_all(&mut options.open(path)?, bytes)
+}
+
+/// Slow on purpose, see [`PasswordKey`], so it is done once and for all when the server starts.
+fn password_keys(config: &Config, fingerprint: &str) -> Passwords {
+    fn collect<'a>(channels: &'a [Channel], found: &mut HashSet<&'a str>) {
+        for channel in channels {
+            found.insert(&channel.password);
+            collect(&channel.channels, found);
+        }
+    }
+    let mut passwords = HashSet::from([config.password.as_str()]);
+    collect(&config.channels, &mut passwords);
+    let passwords: Vec<_> = passwords.into_iter().collect();
+    let make = |part: &[&str]| -> Passwords {
+        part.iter().filter_map(|p| Some(((*p).to_owned(), PasswordKey::new(p, fingerprint)?))).collect()
+    };
+    std::thread::scope(|scope| {
+        let parts = passwords.chunks(passwords.len().div_ceil(PASSWORD_THREADS));
+        let threads: Vec<_> = parts.map(|part| scope.spawn(move || make(part))).collect();
+        threads.into_iter().flat_map(|t| t.join().expect("making a key does not fail")).collect()
+    })
+}
+
 impl Server {
-    pub fn start(config: Config, cert: Vec<u8>, key: Vec<u8>) -> Result<Self, Error> {
+    pub fn start(config: &Config, cert: Vec<u8>, key: Vec<u8>) -> Result<Self, Error> {
         config.check()?;
         let fingerprint = fingerprint(&cert);
         let endpoint = quinn::Endpoint::server(server_config(cert, key)?, config.listen)
             .map_err(|e| format!("cannot listen on UDP {}: {e}", config.listen))?;
         let address = endpoint.local_addr()?;
-        let hub = Arc::new(Hub { state: Mutex::new(State::new(&config)?), password: config.password });
+        let passwords = password_keys(config, &fingerprint);
+        let hub = Arc::new(Hub {
+            state: Mutex::new(State::new(config, &passwords)?),
+            password: passwords.get(&config.password).copied(),
+            visitors: Visitors::new(config.max_per_address > 0),
+        });
         let accepting = endpoint.clone();
         tokio::spawn(async move {
             let logins = Arc::new(Semaphore::new(MAX_LOGINS));
             while let Some(incoming) = accepting.accept().await {
-                let Ok(permit) = logins.clone().try_acquire_owned() else {
-                    incoming.refuse();
-                    continue;
-                };
                 // Make unknown addresses prove themselves, so the server cannot be used to flood others
                 if !incoming.remote_address_validated() {
                     let _ = incoming.retry();
                     continue;
                 }
+                let Some(login) = hub.visitors.login(incoming.remote_address().ip()) else {
+                    incoming.refuse();
+                    continue;
+                };
+                let Ok(permit) = logins.clone().try_acquire_owned() else {
+                    incoming.refuse();
+                    continue;
+                };
                 let hub = hub.clone();
                 tokio::spawn(async move {
-                    let login = tokio::time::timeout(LOGIN_TIME, hub.login(incoming)).await;
-                    drop(permit);
-                    if let Ok(Some(client)) = login {
+                    let client = tokio::time::timeout(LOGIN_TIME, hub.login(incoming)).await;
+                    drop((login, permit));
+                    if let Ok(Some(client)) = client {
                         hub.serve(client).await;
                     }
                 });
@@ -95,7 +143,8 @@ impl Server {
 }
 
 struct Hub {
-    password: String,
+    password: Option<PasswordKey>,
+    visitors: Visitors,
     state: Mutex<State>,
 }
 
@@ -148,22 +197,28 @@ impl Hub {
         let Some(uid) = verify_hello(&hello, binding) else {
             return Some(Err(Reject::BadIdentity));
         };
-        let name = hello.name.trim();
-        if !valid_name(name) {
+        let Some(name) = nickname(&hello.name) else {
             return Some(Err(Reject::BadName));
-        }
+        };
         // Before the password, so that nobody banned can go on guessing
-        if self.state().is_banned(&uid, connection.remote_address().ip()) {
+        let address = connection.remote_address().ip();
+        if self.state().is_banned(&uid, address) {
             return Some(Err(Reject::Banned));
         }
-        if !password_ok(&self.password, hello.password_proof, binding) {
+        if self.password.is_some() && !self.visitors.may_try_password(address) {
+            return Some(Err(Reject::Wait));
+        }
+        if !opens(self.password.as_ref(), hello.password_proof, binding) {
+            if hello.password_proof.is_some() {
+                self.visitors.wrong_password(address);
+            }
             return Some(Err(Reject::WrongPassword));
         }
         let (sender, queue) = mpsc::channel(QUEUE);
         let session =
             Session { connection: connection.clone(), queue: sender, muted: Default::default(), lossy: false };
         let user =
-            User { name: name.to_owned(), uid: uid.clone(), public_key: hello.public_key, voice_key: hello.voice_key };
+            User { name: name.clone(), uid: uid.clone(), public_key: hello.public_key, voice_key: hello.voice_key };
         let result = self.state().join(user, session);
         if let Ok(id) = &result {
             println!("{name} joined as {id} from {} ({})", connection.remote_address(), &uid[..12]);
@@ -181,10 +236,11 @@ impl Hub {
             }
         };
         let control = async {
-            let mut bucket = Bucket::new(200.0, 600.0);
+            let mut rations = Rations::default();
             while let Ok(message) = manpack_proto::recv(&mut recv, MAX_CLIENT_MESSAGE).await {
-                if !bucket.take() || !self.handle(id, &binding, message) {
-                    connection.close(CLOSE_ABUSE.into(), b"too many or invalid messages");
+                rations.wait_for(&message).await;
+                if !self.handle(id, &binding, &connection, message) {
+                    connection.close(CLOSE_ABUSE.into(), b"invalid message");
                     break;
                 }
             }
@@ -192,10 +248,13 @@ impl Hub {
         let voice = async {
             // 100 frames per second, with room for bursts after a network hiccup
             let mut bucket = Bucket::new(120.0, 200.0);
+            // Twice what the highest bitrate needs, with the copy of the frame before
+            let mut bytes = Bucket::new(65_536.0, 49_152.0);
             let changes = self.state().changes();
             let (mut seen, mut listeners) = (None, Vec::new());
             while let Ok(packet) = connection.read_datagram().await {
-                if bucket.take()
+                if bucket.take(1.0)
+                    && bytes.take(packet.len() as f64)
                     && let Some((full, slim)) = RelayedVoice::wrap(id, &packet)
                 {
                     let (full, slim) = (bytes::Bytes::from(full), bytes::Bytes::from(slim));
@@ -235,25 +294,46 @@ impl Hub {
     }
 
     /// False if the client broke the protocol.
-    fn handle(&self, id: ClientId, binding: &[u8; 32], message: ClientMessage) -> bool {
+    fn handle(&self, id: ClientId, binding: &[u8; 32], connection: &quinn::Connection, message: ClientMessage) -> bool {
         let mut state = self.state();
         match message {
             ClientMessage::Version(_) | ClientMessage::Hello(_) => return false,
             ClientMessage::JoinChannel { channel, password_proof } => {
-                let opens = |password: &str| password_ok(password, password_proof, binding);
-                if let Err(refusal) = state.join_channel(id, channel, opens) {
-                    state.notice(id, refusal);
+                let address = connection.remote_address().ip();
+                let may_try = password_proof.is_none() || self.visitors.may_try_password(address);
+                let proof = password_proof.filter(|_| may_try);
+                match state.join_channel(id, channel, |password| opens(password, proof, binding)) {
+                    Ok(()) => {}
+                    Err(Refusal::Other(refusal)) => state.notice(id, refusal),
+                    Err(Refusal::WrongPassword) if !may_try => {
+                        state.notice(id, "Too many wrong passwords. Try again in a minute.");
+                    }
+                    Err(Refusal::WrongPassword) => {
+                        if proof.is_some() {
+                            self.visitors.wrong_password(address);
+                        }
+                        state.notice(id, "Wrong channel password.");
+                    }
                 }
             }
             ClientMessage::CreateChannel { parent, name, password } => {
-                if !valid_name(name.trim()) || password.len() > MAX_PASSWORD {
-                    state.notice(id, "That channel name or password is not allowed.");
-                } else if let Err(refusal) = state.create_channel(id, parent, name.trim(), password) {
+                let result = match nickname(&name) {
+                    Some(name) => state.create_channel(id, parent, &name, password),
+                    None => Err("That channel name is not allowed."),
+                };
+                if let Err(refusal) = result {
                     state.notice(id, refusal);
                 }
             }
             ClientMessage::ShareSecret(secrets) => {
-                if secrets.len() > MAX_SHARED_SECRETS || secrets.iter().any(|(_, s)| s.len() > MAX_SHARED_SECRET) {
+                // Opening one is work, so nobody gets more at once than the two that can be in use
+                let mut counts = HashMap::new();
+                let fine = |(id, secret): &(ClientId, Vec<u8>)| {
+                    let count = counts.entry(*id).or_insert(0);
+                    *count += 1;
+                    *count <= 2 && secret.len() <= MAX_SHARED_SECRET
+                };
+                if secrets.len() > MAX_SHARED_SECRETS || !secrets.iter().all(fine) {
                     return false;
                 }
                 state.share_secrets(id, secrets);
@@ -280,12 +360,8 @@ impl Hub {
     }
 }
 
-fn valid_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= MAX_NAME && !name.chars().any(char::is_control)
-}
-
-fn password_ok(password: &str, proof: Option<[u8; 32]>, binding: &[u8; 32]) -> bool {
-    password.is_empty() || (proof.is_some() && proof == password_proof(password, binding))
+fn opens(password: Option<&PasswordKey>, proof: Option<[u8; 32]>, binding: &[u8; 32]) -> bool {
+    password.is_none_or(|p| proof.is_some_and(|proof| p.accepts(&proof, binding)))
 }
 
 fn valid_plugin_id(id: &str) -> bool {

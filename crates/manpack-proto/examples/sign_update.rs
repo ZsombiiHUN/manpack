@@ -1,5 +1,6 @@
 //! Signs a release's list of files: `sign_update <key file> <list>` writes `<list>.sig` and prints the public key.
 //! Makes the key file if there is none. Whoever has that file can send an update to every user: keep it off GitHub.
+#![allow(clippy::unwrap_used, clippy::panic, reason = "a test or tool may fail loudly")]
 
 use manpack_proto::Identity;
 use std::path::Path;

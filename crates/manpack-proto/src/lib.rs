@@ -3,23 +3,32 @@
 //! One QUIC connection per client. The client opens a single bidirectional stream for control
 //! messages (length-prefixed postcard); voice travels as unreliable datagrams.
 
+#![forbid(unsafe_code)]
+// Everything here may come from a stranger
+#![warn(clippy::indexing_slicing, clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+
 mod congestion;
 mod e2e;
 mod identity;
 mod message;
+mod sframe;
+mod text;
 mod tls;
 mod voice;
 mod wire;
 
 pub use e2e::{Listener, SEAL_OVERHEAD, SharedSecret, Talker, VoiceKey, VoiceKeyPair};
-pub use identity::{Identity, password_proof, uid, verify_hello, verify_update};
+pub use identity::{Identity, PasswordKey, uid, verify_hello, verify_update};
 pub use message::*;
-pub use tls::{client_config, fingerprint, generate_certificate, peer_fingerprint, server_config, session_binding};
+pub use text::{nickname, same_name, tidy};
+pub use tls::{
+    client_config, fingerprint, generate_certificate, hex, peer_fingerprint, server_config, session_binding, unhex,
+};
 pub use voice::{RelayedVoice, VoicePacket};
 pub use wire::{WireError, recv, send};
 
 /// Bumped on every incompatible change.
-pub const PROTOCOL_VERSION: u16 = 3;
+pub const PROTOCOL_VERSION: u16 = 4;
 pub const DEFAULT_PORT: u16 = 24800;
 
 pub const SAMPLE_RATE: u32 = 48_000;

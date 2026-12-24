@@ -19,7 +19,7 @@ async fn main() -> Result<(), Error> {
     std::fs::create_dir_all(&folder)?;
     let config = Config::load(&folder.join("manpack-server.toml"))?;
     let (cert, key) = load_certificate(&folder)?;
-    let server = Server::start(config, cert, key)?;
+    let server = Server::start(&config, cert, key)?;
     println!("Manpack server is listening on UDP {}", server.address());
     println!("Fingerprint: {}", server.fingerprint());
     println!("Press Ctrl+C to stop.");

@@ -73,7 +73,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, manpack: Manpack, connect_to: Option<String>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, manpack: Manpack, connect_to: Option<&str>) -> Self {
         theme::apply(&cc.egui_ctx);
         theme::color_title_bar(cc);
         let ctx = cc.egui_ctx.clone();
@@ -81,11 +81,11 @@ impl App {
         let updates = Updates::start(manpack.shared.clone());
         let settings = manpack.shared.settings();
         let mut last = settings.last_server;
-        if let Some(address) = &connect_to
-            && *address != last.address
+        if let Some(address) = connect_to
+            && address != last.address
         {
             // Never hand one server's password to another
-            last = Bookmark { address: address.clone(), password: String::new() };
+            last = Bookmark { address: address.to_owned(), password: String::new() };
         }
         let mut app = Self {
             name: settings.name,
@@ -409,8 +409,7 @@ impl App {
         let ours = model.clients.get(&model.own_id).map(|c| &c.info);
         let missing: Vec<&String> = ours
             .filter(|o| o.channel == info.channel)
-            .map(|o| o.data.keys().filter(|plugin| !info.data.contains_key(*plugin)).collect())
-            .unwrap_or_default();
+            .map_or_default(|o| o.data.keys().filter(|plugin| !info.data.contains_key(*plugin)).collect());
         let response = row(
             ui,
             &format!("{}{state}", info.name),

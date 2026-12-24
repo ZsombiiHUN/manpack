@@ -13,6 +13,7 @@
 //! state                   prints `state <own ID> <channel> <transmitting> <user talking>`
 //! quit
 //! ```
+#![allow(clippy::unwrap_used, clippy::panic, reason = "a test or tool may fail loudly")]
 
 use manpack_core::dsp::{to_f32, to_i16};
 use manpack_core::proto::FRAME;
@@ -168,7 +169,7 @@ fn main() {
                     manpack.shared.with_model(|m| (m.own_id, m.clients.get(&m.own_id).map_or(0, |c| c.info.channel)));
                 let controls = &manpack.shared.controls;
                 let (sending, talking) = (controls.transmitting.load(Relaxed), controls.user_talking.load(Relaxed));
-                say(&format!("state {own} {channel} {} {}", sending as u8, talking as u8));
+                say(&format!("state {own} {channel} {} {}", u8::from(sending), u8::from(talking)));
             }
             "quit" => break,
             _ => {

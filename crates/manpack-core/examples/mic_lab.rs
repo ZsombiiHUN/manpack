@@ -1,5 +1,6 @@
 //! Scores the microphone chain: `mic_lab speech.wav` (48 kHz, 16-bit, mono, 44-byte header).
 //! Mixes noises into the speech and compares levels in pauses and in words, before and after.
+#![allow(clippy::unwrap_used, clippy::panic, reason = "a test or tool may fail loudly")]
 
 use manpack_core::dsp::{MicChain, MicOptions, gain_to_db, rms, to_f32};
 use manpack_core::proto::FRAME;
@@ -71,7 +72,7 @@ fn main() {
                     loud_in.extend_from_slice(&speech[range]);
                     loud_out.extend_from_slice(&block);
                     p_loud += found.speech;
-                    hits += (found.speech > 0.6) as usize;
+                    hits += usize::from(found.speech > 0.6);
                 }
             }
             let db = |v: &Vec<f32>| gain_to_db(rms(v));

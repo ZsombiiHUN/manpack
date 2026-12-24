@@ -18,6 +18,41 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 
+# CI turns every warning into an error
+[workspace.lints.rust]
+missing_debug_implementations = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Not defects, and following them would only add noise
+default_trait_access = "allow"
+match_bool = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+needless_for_each = "allow"
+similar_names = "allow"
+struct_excessive_bools = "allow"
+struct_field_names = "allow"
+too_many_lines = "allow"
+wildcard_imports = "allow"
+# Sound is arithmetic on rounded numbers. The crates that read what strangers send switch these on again.
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+# Beyond pedantic
+allow_attributes_without_reason = "warn"
+dbg_macro = "warn"
+mem_forget = "warn"
+panic = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+unimplemented = "warn"
+unwrap_used = "warn"
+
 # Audio code is far too slow unoptimized
 [profile.dev]
 opt-level = 1

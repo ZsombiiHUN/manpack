@@ -124,7 +124,7 @@ impl Engine {
         if send != self.sending {
             for (i, s) in samples.iter_mut().enumerate() {
                 let t = i as f32 / FRAME as f32;
-                *s = (*s as f32 * if send { t } else { 1.0 - t }) as i16;
+                *s = (f32::from(*s) * if send { t } else { 1.0 - t }) as i16;
             }
         }
         if send && !self.sending {
@@ -148,15 +148,15 @@ impl Engine {
     pub fn receive(&mut self, now: f64) {
         while let Ok(event) = self.events.try_recv() {
             match event {
-                AudioEvent::Voice(voice) => {
-                    let remote = match self.remotes.entry(voice.from) {
+                AudioEvent::Voice(from, frame) => {
+                    let remote = match self.remotes.entry(from) {
                         std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                         std::collections::hash_map::Entry::Vacant(e) => {
                             let Ok(decoder) = opus::Decoder::new(SAMPLE_RATE, opus::Channels::Mono) else { continue };
                             e.insert(Remote { jitter: JitterBuffer::default(), decoder, talking: false })
                         }
                     };
-                    remote.jitter.push(voice.packet, now);
+                    remote.jitter.push(frame, now);
                 }
                 AudioEvent::Left(client) => {
                     self.remotes.remove(&client);
@@ -237,7 +237,7 @@ impl Engine {
 
 fn add_stereo(frame: &mut [f32], left: f32, right: f32) {
     if let [mono] = frame {
-        *mono += (left + right) / 2.0;
+        *mono += f32::midpoint(left, right);
     } else {
         frame[0] += left;
         frame[1] += right;

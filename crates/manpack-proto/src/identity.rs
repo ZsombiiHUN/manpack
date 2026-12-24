@@ -1,12 +1,17 @@
 use crate::{Hello, VoiceKey};
+use argon2::{Algorithm, Argon2, Params, Version};
+use aws_lc_rs::hmac;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use precis_profiles::OpaqueString;
+use precis_profiles::precis_core::profile::PrecisFastInvocation;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-const HELLO_CONTEXT: &[u8] = b"manpack hello v2";
+const HELLO_CONTEXT: &[u8] = b"manpack hello v3";
 const UPDATE_CONTEXT: &[u8] = b"manpack update v1";
-const PASSWORD_CONTEXT: &[u8] = b"manpack password v1";
+const PASSWORD_CONTEXT: &[u8] = b"manpack password v2";
 
-/// A user's key pair. The public half is who they are on every server; there are no accounts.
+/// A user's Ed25519 key pair (RFC 8032). The public half is who they are on every server; there are no accounts.
 pub struct Identity(SigningKey);
 
 impl Identity {
@@ -36,12 +41,12 @@ impl Identity {
     }
 
     /// Signs this TLS session, so a Hello cannot be replayed on, or relayed to, another connection.
-    pub fn hello(&self, name: &str, password: &str, binding: &[u8; 32], voice_key: VoiceKey) -> Hello {
+    pub fn hello(&self, name: &str, password: Option<&PasswordKey>, binding: &[u8; 32], voice_key: VoiceKey) -> Hello {
         Hello {
             name: name.to_owned(),
             public_key: self.public_key(),
             signature: self.sign(&[HELLO_CONTEXT, binding]),
-            password_proof: password_proof(password, binding),
+            password_proof: password.map(|key| key.prove(binding)),
             voice_key,
         }
     }
@@ -55,12 +60,7 @@ impl Identity {
 }
 
 pub fn verify_update(public_key: &[u8; 32], list: &[u8], signature: &str) -> bool {
-    let bytes: Option<Vec<u8>> = signature
-        .as_bytes()
-        .chunks(2)
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
-        .collect();
-    bytes.is_some_and(|b| verify(public_key, &[UPDATE_CONTEXT, list], &b))
+    crate::tls::unhex(signature).is_some_and(|b| verify(public_key, &[UPDATE_CONTEXT, list], &b))
 }
 
 pub(crate) fn verify(public_key: &[u8; 32], parts: &[&[u8]], signature: &[u8]) -> bool {
@@ -82,16 +82,44 @@ pub fn verify_hello(hello: &Hello, binding: &[u8; 32]) -> Option<String> {
     genuine.then(|| uid(&hello.public_key))
 }
 
-/// Proves knowledge of a password without sending it. None for an empty password.
-pub fn password_proof(password: &str, binding: &[u8; 32]) -> Option<[u8; 32]> {
-    if password.is_empty() {
-        return None;
+/// What a password becomes on one server. The password itself never leaves the PC it was typed on. Whoever gets hold
+/// of a proof, for example by posing as a server on the first visit, still has to spend a tenth of a second and 64 MB
+/// on every guess.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PasswordKey([u8; 32]);
+
+impl PasswordKey {
+    /// Slow on purpose. `server` is the server's certificate fingerprint. None if there is no password.
+    pub fn new(password: &str, server: &str) -> Option<Self> {
+        if password.is_empty() {
+            return None;
+        }
+        // The same password typed on another keyboard may come in other bytes (RFC 8265). Those that the standard does
+        // not allow are used as they are, so that no password is taken for none.
+        let password = OpaqueString::enforce(password).unwrap_or(password.into());
+        // The second recommended option of RFC 9106: 64 MiB, three passes, four lanes
+        let params = Params::new(64 * 1024, 3, 4, Some(32)).expect("the standard's own parameters");
+        let mut key = [0; 32];
+        Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+            .hash_password_into(password.as_bytes(), &Sha256::digest(server), &mut key)
+            .expect("the lengths are fixed");
+        Some(Self(key))
     }
-    let mut hash = Sha256::new();
-    hash.update(PASSWORD_CONTEXT);
-    hash.update(binding);
-    hash.update(password.as_bytes());
-    Some(hash.finalize().into())
+
+    /// Shows on this one TLS session that we know the password (HMAC, RFC 2104).
+    pub fn prove(&self, binding: &[u8; 32]) -> [u8; 32] {
+        let tag = hmac::sign(&self.mac(), &[PASSWORD_CONTEXT, binding].concat());
+        tag.as_ref().try_into().expect("SHA-256 makes 32 bytes")
+    }
+
+    /// Takes the same time for every wrong proof.
+    pub fn accepts(&self, proof: &[u8; 32], binding: &[u8; 32]) -> bool {
+        hmac::verify(&self.mac(), &[PASSWORD_CONTEXT, binding].concat(), proof).is_ok()
+    }
+
+    fn mac(&self) -> hmac::Key {
+        hmac::Key::new(hmac::HMAC_SHA256, &self.0)
+    }
 }
 
 #[cfg(test)]
@@ -103,7 +131,7 @@ mod tests {
     fn hello_is_bound_to_key_and_session() {
         let id = Identity::generate();
         let voice_key = |id: &Identity| VoiceKeyPair::generate(id).unwrap().public().clone();
-        let hello = id.hello("a", "", &[1; 32], voice_key(&id));
+        let hello = id.hello("a", None, &[1; 32], voice_key(&id));
         assert_eq!(verify_hello(&hello, &[1; 32]), Some(id.uid()));
         assert_eq!(verify_hello(&hello, &[2; 32]), None);
         let mut forged = hello.clone();
@@ -116,10 +144,16 @@ mod tests {
     }
 
     #[test]
-    fn password_proof_depends_on_session() {
-        assert_eq!(password_proof("", &[1; 32]), None);
-        assert_eq!(password_proof("x", &[1; 32]), password_proof("x", &[1; 32]));
-        assert_ne!(password_proof("x", &[1; 32]), password_proof("x", &[2; 32]));
-        assert_ne!(password_proof("x", &[1; 32]), password_proof("y", &[1; 32]));
+    fn password_proofs_depend_on_password_server_and_session() {
+        let key = |password: &str, server: &str| PasswordKey::new(password, server).unwrap();
+        assert_eq!(PasswordKey::new("", "s"), None);
+        let ours = key("pässword", "s");
+        let proof = ours.prove(&[1; 32]);
+        assert!(ours.accepts(&proof, &[1; 32]) && !ours.accepts(&proof, &[2; 32]));
+        // Written with a separate accent
+        assert_eq!(key("pa\u{308}ssword", "s"), ours);
+        for other in [key("Pässword", "s"), key("pässword", "t"), key("\u{200b}", "s")] {
+            assert!(!other.accepts(&proof, &[1; 32]));
+        }
     }
 }

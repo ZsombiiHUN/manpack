@@ -1,6 +1,7 @@
 //! 40 clients in one channel, 5 of them talking at once. For larger measurements, with `--release`:
-//! MANPACK_LOAD="200 10" (clients, talkers). To see what the server alone costs, start `manpack-server` separately and
-//! give its address in MANPACK_SERVER.
+//! `MANPACK_LOAD="200` 10" (clients, talkers). To see what the server alone costs, start `manpack-server` separately and
+//! give its address in `MANPACK_SERVER`.
+#![allow(clippy::unwrap_used, clippy::panic, reason = "a test or tool may fail loudly")]
 
 use manpack_proto::*;
 use manpack_server::{Config, Server};
@@ -16,9 +17,10 @@ async fn many_clients() {
     let (clients, talkers) = load.split_once(' ').expect("clients and talkers");
     let (client_count, talkers): (u64, u64) = (clients.parse().unwrap(), talkers.parse().unwrap());
     let (cert, key) = generate_certificate().unwrap();
-    let config = Config { listen: "127.0.0.1:0".parse().unwrap(), max_clients: 1000, ..Config::default() };
+    let config =
+        Config { listen: "127.0.0.1:0".parse().unwrap(), max_clients: 1000, max_per_address: 0, ..Config::default() };
     let other = std::env::var("MANPACK_SERVER").ok().map(|a| a.parse().unwrap());
-    let server = other.is_none().then(|| Server::start(config, cert, key).unwrap());
+    let server = other.is_none().then(|| Server::start(&config, cert, key).unwrap());
     let address = other.or(server.as_ref().map(Server::address)).unwrap();
 
     let started = Instant::now();
@@ -34,7 +36,7 @@ async fn many_clients() {
         send(&mut tx, &ClientMessage::Version(PROTOCOL_VERSION)).await.unwrap();
         let identity = Identity::generate();
         let voice_key = VoiceKeyPair::generate(&identity).unwrap().public().clone();
-        let hello = identity.hello(&format!("client {n}"), "", &binding, voice_key);
+        let hello = identity.hello(&format!("client {n}"), None, &binding, voice_key);
         send(&mut tx, &ClientMessage::Hello(hello)).await.unwrap();
         let welcome: ServerMessage = recv(&mut rx, MAX_SERVER_MESSAGE).await.unwrap();
         let ServerMessage::Welcome { clients: seen, .. } = welcome else { panic!("{welcome:?}") };
@@ -44,7 +46,7 @@ async fn many_clients() {
         tokio::spawn(async move {
             while let Ok(datagram) = hearing.read_datagram().await {
                 let voice = RelayedVoice::decode(&datagram).unwrap();
-                let sent = u64::from_le_bytes(voice.packet.opus[..8].try_into().unwrap());
+                let sent = u64::from_le_bytes(voice.packet.frame[..8].try_into().unwrap());
                 let delay = started.elapsed().as_micros() as u64 - sent;
                 received.fetch_add(1, Relaxed);
                 total.fetch_add(delay, Relaxed);
@@ -54,14 +56,12 @@ async fn many_clients() {
         clients.push((connection, tx));
     }
     let mut ticker = tokio::time::interval(Duration::from_millis(10));
-    for sequence in 0..PACKETS as u32 {
+    for _ in 0..PACKETS {
         ticker.tick().await;
         for (connection, _) in &clients[..talkers as usize] {
-            let mut opus = vec![0; 80]; // 64 kbit/s
-            opus[..8].copy_from_slice(&(started.elapsed().as_micros() as u64).to_le_bytes());
-            connection
-                .send_datagram(VoicePacket { sequence, last: false, opus, previous: None }.encode().into())
-                .unwrap();
+            let mut frame = vec![0; 80]; // 64 kbit/s
+            frame[..8].copy_from_slice(&(started.elapsed().as_micros() as u64).to_le_bytes());
+            connection.send_datagram(VoicePacket { last: false, frame, previous: None }.encode().into()).unwrap();
         }
     }
     tokio::time::sleep(Duration::from_millis(500)).await;

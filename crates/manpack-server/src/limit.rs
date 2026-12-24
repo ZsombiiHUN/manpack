@@ -1,4 +1,5 @@
-use std::time::Instant;
+use manpack_proto::ClientMessage;
+use std::time::{Duration, Instant};
 
 /// Token bucket: `rate` per second, up to `burst` at once.
 pub struct Bucket {
@@ -13,15 +14,80 @@ impl Bucket {
         Self { rate, burst, tokens: burst, last: Instant::now() }
     }
 
-    pub fn take(&mut self) -> bool {
+    fn refill(&mut self) {
         let now = Instant::now();
         self.tokens = (self.tokens + (now - self.last).as_secs_f64() * self.rate).min(self.burst);
         self.last = now;
-        if self.tokens < 1.0 {
-            return false;
+    }
+
+    pub fn has(&mut self, cost: f64) -> bool {
+        self.refill();
+        self.tokens >= cost
+    }
+
+    pub fn is_full(&mut self) -> bool {
+        self.has(self.burst)
+    }
+
+    pub fn take(&mut self, cost: f64) -> bool {
+        let enough = self.has(cost);
+        if enough {
+            self.tokens -= cost;
         }
-        self.tokens -= 1.0;
-        true
+        enough
+    }
+
+    /// Takes in any case, and waits until that is paid for.
+    pub async fn spend(&mut self, cost: f64) {
+        self.refill();
+        self.tokens -= cost;
+        if self.tokens < 0.0 {
+            tokio::time::sleep(Duration::from_secs_f64(-self.tokens / self.rate)).await;
+        }
+    }
+}
+
+/// What one client's messages may cost everybody else. Whoever sends more is not thrown out but read more slowly, and
+/// QUIC then holds them back at the source.
+pub struct Rations {
+    messages: Bucket,
+    /// Messages that go to others
+    passed_on: Bucket,
+    bytes: Bucket,
+    /// Going from channel to channel: everybody in both makes new keys
+    moves: Bucket,
+    /// Messages with voice secrets
+    secrets: Bucket,
+}
+
+impl Default for Rations {
+    fn default() -> Self {
+        Self {
+            messages: Bucket::new(200.0, 600.0),
+            passed_on: Bucket::new(30.0, 100.0),
+            bytes: Bucket::new(32_768.0, 131_072.0),
+            moves: Bucket::new(1.0, 10.0),
+            secrets: Bucket::new(10.0, 60.0),
+        }
+    }
+}
+
+impl Rations {
+    /// Waits until the client may have this.
+    pub async fn wait_for(&mut self, message: &ClientMessage) {
+        self.messages.spend(1.0).await;
+        let size = match message {
+            ClientMessage::JoinChannel { .. } | ClientMessage::CreateChannel { .. } => {
+                return self.moves.spend(1.0).await;
+            }
+            ClientMessage::ShareSecret(_) => return self.secrets.spend(1.0).await,
+            ClientMessage::SetData { value, .. } => value.len(),
+            ClientMessage::PluginMessage { data, .. } => data.len(),
+            ClientMessage::SetStatus { .. } => 0,
+            _ => return,
+        };
+        self.passed_on.spend(1.0).await;
+        self.bytes.spend(size as f64).await;
     }
 }
 
@@ -62,7 +128,7 @@ mod tests {
         assert!(!meter.update(100, 0));
         assert!(!meter.update(300, 1));
         assert!(meter.update(400, 4));
-        for n in 1..LossMeter::HOLD as u64 {
+        for n in 1..u64::from(LossMeter::HOLD) {
             assert!(meter.update(400 + n * 50, 4));
         }
         assert!(!meter.update(9999, 4));
@@ -71,6 +137,16 @@ mod tests {
     #[test]
     fn bucket() {
         let mut bucket = Bucket::new(1.0, 3.0);
-        assert_eq!((0..10).filter(|_| bucket.take()).count(), 3);
+        assert_eq!((0..10).filter(|_| bucket.take(1.0)).count(), 3);
+        assert!(!bucket.is_full());
+    }
+
+    #[tokio::test]
+    async fn spending_too_much_takes_time() {
+        let (mut bucket, start) = (Bucket::new(100.0, 10.0), Instant::now());
+        for _ in 0..30 {
+            bucket.spend(1.0).await;
+        }
+        assert!(start.elapsed() >= Duration::from_millis(190), "{:?}", start.elapsed());
     }
 }

@@ -1,0 +1,50 @@
+# Security
+
+Found a hole? Please report it privately under **Security, Report a vulnerability** on GitHub, not as an issue.
+
+## Standards
+
+| What | Standard |
+|---|---|
+| Transport | QUIC: RFC 9000, 9001, 9002; voice in datagrams: RFC 9221 |
+| TLS 1.3 | RFC 9846, which replaced RFC 8446 |
+| Key exchange | X25519 with ML-KEM-768, and nothing weaker |
+| Login bound to the connection | `tls-exporter`, RFC 9266 |
+| Identities and signatures | Ed25519, RFC 8032 |
+| Voice encryption | SFrame, RFC 9605, with AES-256-GCM and sender keys (section 5.1) |
+| Handing out voice keys | HPKE, RFC 9180 |
+| Passwords | Argon2id, RFC 9106 (64 MiB, 3 passes, 4 lanes); HMAC, RFC 2104; typed forms, RFC 8265 |
+| Names | Nicknames, RFC 8266, with current Unicode data |
+| Voice codec | Opus, RFC 6716 |
+
+RFC 9846 keeps the version number of TLS 1.3 and tightens its rules. Manpack goes by them: no older version, a fresh key
+share for every connection, and new keys before a key has been used too often (inside QUIC, RFC 9001 section 6 governs
+that). There are no session tickets and no early data. It uses the freedom that section 9.1 gives applications in one
+point: it offers only the key exchange above, not P-256, since both ends are always Manpack.
+
+No RFC covers the format of the control messages ([postcard](https://postcard.jamesmunns.com/wire-format)) or the way the
+pieces fit together. That is in `crates/manpack-proto/src`.
+
+## What is protected
+
+- **From people on the network:** everything. On the first visit to a server the app has no way to know its certificate,
+  and remembers the one it gets; compare the fingerprint that the server prints if that matters.
+- **From the server:** what is said. It cannot listen, forge a voice, or play an old recording as if it were live.
+- **From other players:** the server limits what one player and one internet connection can use up, slows floods down,
+  and refuses names that only look like somebody else's.
+
+## What is not
+
+- The server sees who is in which channel and who talks when, and reads plugin messages. It could introduce a stranger
+  under a familiar name; compare user IDs.
+- Somebody in the channel who works together with the server could imitate a voice there, because all listeners hold the
+  talker's key. SFrame has this property by design.
+- Letters of different alphabets that look alike, such as Latin and Cyrillic "A", are not told apart.
+- An attack from many internet connections at once can still fill or overload a server.
+- Plugins run with all the rights of the app. Install only those you trust.
+- Nobody independent has audited Manpack.
+
+## Tests
+
+`crates/manpack-server/tests/attacks.rs` attacks a real server, and `crates/manpack-proto/tests/hostile_bytes.rs` feeds
+everything that reads foreign bytes with millions of damaged messages. Both run on every change.

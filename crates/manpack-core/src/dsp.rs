@@ -22,7 +22,7 @@ pub fn to_i16(sample: f32) -> i16 {
 }
 
 pub fn to_f32(sample: i16) -> f32 {
-    sample as f32 / 32768.0
+    f32::from(sample) / 32768.0
 }
 
 /// Second-order high-pass at 80 Hz against rumble, bumps and hum.
@@ -37,7 +37,7 @@ impl HighPass {
         let w = 2.0 * std::f32::consts::PI * 80.0 / SAMPLE_RATE as f32;
         let alpha = w.sin() / std::f32::consts::SQRT_2;
         let a0 = 1.0 + alpha;
-        let b = (1.0 + w.cos()) / 2.0 / a0;
+        let b = f32::midpoint(1.0, w.cos()) / a0;
         Self { b: [b, -2.0 * b, b], a: [-2.0 * w.cos() / a0, (1.0 - alpha) / a0], z: [0.0; 2] }
     }
 
@@ -208,7 +208,7 @@ pub struct Resampler {
 impl Resampler {
     pub fn new(from: u32, to: u32, channels: usize) -> Result<Self, String> {
         let chunk = (from as usize / 200).max(1); // 5 ms
-        let ratio = to as f64 / from as f64;
+        let ratio = f64::from(to) / f64::from(from);
         let inner = if from == to {
             None
         } else {
@@ -285,13 +285,13 @@ mod tests {
     fn purity(samples: &[f32], hz: f32, rate: u32) -> f32 {
         let (mut re, mut im) = (0f64, 0f64);
         for (i, s) in samples.iter().enumerate() {
-            let p = 2.0 * std::f64::consts::PI * hz as f64 * i as f64 / rate as f64;
-            re += *s as f64 * p.cos();
-            im += *s as f64 * p.sin();
+            let p = 2.0 * std::f64::consts::PI * f64::from(hz) * i as f64 / f64::from(rate);
+            re += f64::from(*s) * p.cos();
+            im += f64::from(*s) * p.sin();
         }
         let n = samples.len() as f64;
         let tone = 2.0 * (re * re + im * im) / (n * n);
-        let total = samples.iter().map(|s| (*s as f64).powi(2)).sum::<f64>() / n;
+        let total = samples.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / n;
         10.0 * (tone / (total - tone).max(1e-15)).log10() as f32
     }
 

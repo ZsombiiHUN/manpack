@@ -1,7 +1,7 @@
 use crate::bans::{Bans, household};
 use crate::{Config, Error};
 use manpack_proto::*;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Release};
@@ -19,6 +19,21 @@ pub struct Session {
     pub lossy: bool,
 }
 
+impl Session {
+    fn address(&self) -> IpAddr {
+        self.connection.remote_address().ip()
+    }
+}
+
+/// Every password in the settings, and what it becomes on this server
+pub type Passwords = HashMap<String, PasswordKey>;
+
+/// Why somebody may not enter a channel
+pub enum Refusal {
+    WrongPassword,
+    Other(&'static str),
+}
+
 /// Who somebody proved to be at login.
 pub struct User {
     pub name: String,
@@ -29,7 +44,7 @@ pub struct User {
 
 struct Channel {
     info: ChannelInfo,
-    password: String,
+    password: Option<PasswordKey>,
 }
 
 struct Member {
@@ -52,6 +67,8 @@ pub struct State {
     last_channel: ChannelId,
     may_create_channels: bool,
     max_clients: usize,
+    /// 0 for no limit
+    max_per_address: usize,
     admins: HashSet<String>,
     bans: Bans,
     members: BTreeMap<ClientId, Member>,
@@ -61,24 +78,25 @@ pub struct State {
 }
 
 impl State {
-    pub fn new(config: &Config) -> Result<Self, Error> {
+    pub fn new(config: &Config, passwords: &Passwords) -> Result<Self, Error> {
         let mut state = Self {
             name: config.name.clone(),
             channels: BTreeMap::new(),
             last_channel: 0,
             may_create_channels: config.temporary_channels,
-            max_clients: config.max_clients as usize,
+            max_clients: config.max_clients.into(),
+            max_per_address: config.max_per_address.into(),
             admins: config.admins.iter().cloned().collect(),
             bans: Bans::load(config.ban_file.clone())?,
             members: BTreeMap::new(),
             last_id: 0,
             changes: Arc::default(),
         };
-        state.add_channels(&config.channels, 0);
+        state.add_channels(&config.channels, 0, passwords);
         Ok(state)
     }
 
-    fn add_channels(&mut self, channels: &[crate::Channel], parent: ChannelId) {
+    fn add_channels(&mut self, channels: &[crate::Channel], parent: ChannelId, passwords: &Passwords) {
         for c in channels {
             let info = ChannelInfo {
                 id: 0,
@@ -90,12 +108,12 @@ impl State {
                 temporary: false,
                 bitrate: c.bitrate,
             };
-            let id = self.add_channel(info, c.password.clone()).id;
-            self.add_channels(&c.channels, id);
+            let id = self.add_channel(info, passwords.get(&c.password).copied()).id;
+            self.add_channels(&c.channels, id, passwords);
         }
     }
 
-    fn add_channel(&mut self, mut info: ChannelInfo, password: String) -> ChannelInfo {
+    fn add_channel(&mut self, mut info: ChannelInfo, password: Option<PasswordKey>) -> ChannelInfo {
         self.last_channel += 1;
         info.id = self.last_channel;
         self.channels.insert(info.id, Channel { info: info.clone(), password });
@@ -127,6 +145,9 @@ impl State {
         if self.members.len() >= self.max_clients {
             return Err(Reject::Full);
         }
+        if self.max_per_address > 0 && self.neighbours(household(session.address())).count() >= self.max_per_address {
+            return Err(Reject::Crowded);
+        }
         let id = self.free_id();
         let info = ClientInfo {
             id,
@@ -155,6 +176,11 @@ impl State {
         Ok(id)
     }
 
+    /// Everybody from one address
+    fn neighbours(&self, address: IpAddr) -> impl Iterator<Item = &Member> {
+        self.members.values().filter(move |m| household(m.session.address()) == address)
+    }
+
     /// Goes round instead of reusing the lowest ID: a plugin may still hold a leaver's ID.
     fn free_id(&mut self) -> ClientId {
         loop {
@@ -166,11 +192,14 @@ impl State {
     }
 
     fn free_name(&self, wanted: &str) -> String {
-        let taken = |name: &str| self.members.values().any(|m| m.info.name == name);
+        let taken = |name: &str| self.members.values().any(|m| same_name(&m.info.name, name));
         if !taken(wanted) {
             return wanted.to_owned();
         }
-        (2..).map(|n| format!("{wanted} ({n})")).find(|name| !taken(name)).expect("endless names")
+        (2..=self.members.len() + 2)
+            .map(|n| format!("{wanted} ({n})"))
+            .find(|name| !taken(name))
+            .expect("one more name than there are people")
     }
 
     /// Returns the name of the client, or None if it had left already.
@@ -211,12 +240,9 @@ impl State {
         let what = if ban { "banned" } else { "kicked" };
         member.session.connection.close(CLOSE_REMOVED.into(), format!("{what} by {admin}").as_bytes());
         if ban {
-            let address = household(member.session.connection.remote_address().ip());
+            let address = household(member.session.address());
             // Banning the address would hit them too, or everybody where a proxy hides the real addresses
-            let shared = self
-                .members
-                .values()
-                .any(|m| m.info.id != client && household(m.session.connection.remote_address().ip()) == address);
+            let shared = self.neighbours(address).any(|m| m.info.id != client);
             self.bans.add(uid.clone(), name.clone(), (!shared).then_some(address));
         }
         println!("{admin} {what} {name} ({uid})");
@@ -253,18 +279,18 @@ impl State {
         &mut self,
         id: ClientId,
         channel: ChannelId,
-        opens: impl Fn(&str) -> bool,
-    ) -> Result<(), &'static str> {
-        let wanted = self.channels.get(&channel).ok_or("That channel does not exist.")?;
+        opens: impl Fn(Option<&PasswordKey>) -> bool,
+    ) -> Result<(), Refusal> {
+        let wanted = self.channels.get(&channel).ok_or(Refusal::Other("That channel does not exist."))?;
         if self.members.get(&id).is_none_or(|m| m.info.channel == channel) {
             return Ok(());
         }
-        if !opens(&wanted.password) {
-            return Err("Wrong channel password.");
+        if !opens(wanted.password.as_ref()) {
+            return Err(Refusal::WrongPassword);
         }
         let limit = wanted.info.max_clients as usize;
         if limit > 0 && self.population(channel) >= limit {
-            return Err("That channel is full.");
+            return Err(Refusal::Other("That channel is full."));
         }
         self.move_to(id, channel);
         Ok(())
@@ -276,7 +302,7 @@ impl State {
         id: ClientId,
         parent: ChannelId,
         name: &str,
-        password: String,
+        password: Option<PasswordKey>,
     ) -> Result<(), &'static str> {
         if !self.may_create_channels {
             return Err("This server does not allow new channels.");
@@ -290,7 +316,7 @@ impl State {
             Some(c) if c.info.has_password && own != parent => return Err("Join that channel first."),
             Some(c) => c.info.bitrate,
         };
-        if self.channels.values().any(|c| c.info.parent == parent && c.info.name == name) {
+        if self.channels.values().any(|c| c.info.parent == parent && same_name(&c.info.name, name)) {
             return Err("There is a channel with that name already.");
         }
         if self.channels.len() >= MAX_CHANNELS {
@@ -301,7 +327,7 @@ impl State {
             parent,
             name: name.to_owned(),
             topic: String::new(),
-            has_password: !password.is_empty(),
+            has_password: password.is_some(),
             max_clients: 0,
             temporary: true,
             bitrate,

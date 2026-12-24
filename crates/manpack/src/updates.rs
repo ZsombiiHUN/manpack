@@ -21,7 +21,7 @@ const PUBLIC_KEY: [u8; 32] = [
     135, 43, 69, 92, 193, 152, 238,
 ];
 const APP: &str = "Manpack";
-const EVERY: Duration = Duration::from_secs(6 * 3600);
+const EVERY: Duration = Duration::from_hours(6);
 
 #[derive(Clone, Default)]
 pub enum State {

@@ -46,7 +46,7 @@ impl Manpack {
         // still loading its DLL, both wait for each other for ever.
         let mut cookie = std::ptr::null_mut();
         // SAFETY: only writes the cookie, which would be needed to undo it
-        unsafe { windows_sys::Win32::System::Com::CoIncrementMTAUsage(&mut cookie) };
+        unsafe { windows_sys::Win32::System::Com::CoIncrementMTAUsage(&raw mut cookie) };
         let (mut manpack, engine) = Self::without_devices(profile)?;
         let (shared, quit) = (manpack.shared.clone(), manpack.quit.clone());
         manpack
@@ -135,7 +135,7 @@ impl Manpack {
 
     /// Makes a temporary channel inside `parent` (0 for the top level) and joins it.
     pub fn create_channel(&self, parent: ChannelId, name: &str, password: &str) {
-        self.shared.send(ClientMessage::CreateChannel { parent, name: name.to_owned(), password: password.to_owned() });
+        self.shared.create_channel(parent, name, password);
     }
 
     /// For admins: kicks somebody, or bans them.
@@ -179,7 +179,7 @@ impl Manpack {
         self.plugins.list()
     }
 
-    /// The result shows up in the log and in loaded_plugins().
+    /// The result shows up in the log and in `loaded_plugins()`.
     pub fn load_plugin(&self, path: &Path) {
         let _ = self.shared.plugin_tasks.send(Task::Load(path.to_owned()));
     }

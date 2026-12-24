@@ -1,6 +1,7 @@
 //! State shared by the window, the network, the audio thread and the plugins.
 
 use crate::crypto::VoiceCrypto;
+use crate::jitter::Frame;
 use crate::plugin::Task;
 use crate::settings::{MicMode, Profile, Settings};
 use manpack_proto::*;
@@ -145,12 +146,14 @@ pub struct Link {
     pub sender: UnboundedSender<ClientMessage>,
     pub connection: quinn::Connection,
     pub binding: [u8; 32],
+    /// Of the server
+    pub fingerprint: String,
     pub crypto: Arc<VoiceCrypto>,
 }
 
 /// Input to the audio engine.
 pub enum AudioEvent {
-    Voice(RelayedVoice),
+    Voice(ClientId, Frame),
     Left(ClientId),
     /// Forget all voices
     Reset,
@@ -271,7 +274,7 @@ impl Shared {
         result
     }
 
-    /// Cheaper than change_model, for the audio thread, which calls it only when something changed.
+    /// Cheaper than `change_model`, for the audio thread, which calls it only when something changed.
     /// False if there is no such client.
     pub fn set_talking(&self, client: ClientId, talking: bool) -> bool {
         let mut model = lock(&self.model);
@@ -350,7 +353,9 @@ impl Shared {
     pub fn send_voice(&self, sequence: u32, first: bool, last: bool, opus: &[u8]) {
         if let Some(link) = &*lock(&self.link) {
             // Lost voice is not worth reporting
-            let _ = link.connection.send_datagram(link.crypto.seal(sequence, first, last, opus).encode().into());
+            if let Some(packet) = link.crypto.seal(sequence, first, last, opus) {
+                let _ = link.connection.send_datagram(packet.encode().into());
+            }
         }
     }
 
@@ -366,8 +371,39 @@ impl Shared {
     }
 
     pub fn join_channel(&self, channel: ChannelId, password: &str) {
-        let Some(binding) = lock(&self.link).as_ref().map(|l| l.binding) else { return };
-        self.send(ClientMessage::JoinChannel { channel, password_proof: password_proof(password, &binding) });
+        self.send_with_password(password, move |key, binding| ClientMessage::JoinChannel {
+            channel,
+            password_proof: key.map(|k| k.prove(binding)),
+        });
+    }
+
+    pub fn create_channel(&self, parent: ChannelId, name: &str, password: &str) {
+        let name = name.to_owned();
+        self.send_with_password(password, move |password, _| ClientMessage::CreateChannel { parent, name, password });
+    }
+
+    /// Working on a password takes a moment, and neither the window nor a plugin may wait for it.
+    fn send_with_password(
+        &self,
+        password: &str,
+        message: impl FnOnce(Option<PasswordKey>, &[u8; 32]) -> ClientMessage + Send + 'static,
+    ) {
+        let Some((sender, binding, server)) =
+            lock(&self.link).as_ref().map(|l| (l.sender.clone(), l.binding, l.fingerprint.clone()))
+        else {
+            return;
+        };
+        if password.is_empty() {
+            let _ = sender.send(message(None, &binding));
+            return;
+        }
+        let password = password.to_owned();
+        let work = move || {
+            let _ = sender.send(message(PasswordKey::new(&password, &server), &binding));
+        };
+        if let Err(e) = std::thread::Builder::new().name("password".into()).spawn(work) {
+            self.notify(format!("Could not send the password: {e}"));
+        }
     }
 
     pub fn send_status(&self) {

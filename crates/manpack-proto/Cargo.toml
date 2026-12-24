@@ -6,9 +6,11 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 aws-lc-rs = { version = "1", default-features = false }
 ed25519-dalek = "3"
 postcard = { version = "1", features = ["use-std"] }
+precis-profiles = "0.2"
 quinn.workspace = true
 quinn-proto = { version = "0.11", default-features = false }
 rand = "0.10"
@@ -17,3 +19,7 @@ rustls.workspace = true
 serde.workspace = true
 sha2 = "0.11"
 thiserror = "2"
+unicode-normalization = "0.1"
+
+[lints]
+workspace = true

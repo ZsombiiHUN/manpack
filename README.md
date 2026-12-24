@@ -40,14 +40,13 @@ To try it alone, `cargo run --example bots -- 127.0.0.1 speech.wav 3` adds talki
 ## How it works
 
 - **Encryption:** voice is encrypted end to end, from one player to the others in the channel, so the server cannot
-  listen. Every talker has their own AES-256-GCM key and gives it to each listener with HPKE (RFC 9180), signed with
-  their identity. The keys move on when somebody joins and are replaced a few seconds after somebody leaves. The server
-  still sees who is in which channel and who talks when, and it can read plugin messages. A dishonest server could
-  introduce a stranger under a familiar name (compare user IDs if that matters), and together with somebody in the
-  channel it could imitate a voice there. The method is described in
-  `crates/manpack-proto/src/e2e.rs`; nobody independent has audited it yet.
-- **Network:** one QUIC connection (TLS 1.3 with post-quantum key exchange) per player. Voice uses datagrams, everything else a reliable stream. Each voice packet repeats the frame before
-  it; the server drops that copy for listeners who lose no packets.
+  listen. Every talker has their own key (SFrame, RFC 9605) and gives it to each listener with HPKE (RFC 9180), signed
+  with their identity. The keys move on when somebody joins and are replaced a few seconds after somebody leaves. The
+  server still sees who is in which channel and who talks when, and it can read plugin messages. Nobody independent has
+  audited it yet. [SECURITY.md](SECURITY.md) lists the standards in use and what is and is not protected.
+- **Network:** one QUIC connection (TLS 1.3 with post-quantum key exchange) per player. Voice uses datagrams,
+  everything else a reliable stream. Each voice packet repeats the frame before it; the server drops that copy for
+  listeners who lose no packets.
 - **Identity:** a key pair on the player's PC, no accounts. Clients remember each server's certificate and warn when
   it changes.
 - **Audio:** Opus in 10 ms frames, an adaptive jitter buffer, echo cancellation (WebRTC's AEC3), noise suppression, automatic gain and voice activation

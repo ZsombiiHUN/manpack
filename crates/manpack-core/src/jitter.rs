@@ -4,7 +4,6 @@
 //! delay that follows the measured lateness. The delay grows at once when packets come late, and shrinks
 //! slowly when the network calms down.
 
-use manpack_proto::VoicePacket;
 use std::collections::BTreeMap;
 
 const FRAME_MS: f64 = 10.0;
@@ -19,12 +18,24 @@ const MAX_PACKETS: usize = 100;
 const SHRINK_AFTER: u32 = 20;
 const SHRINK_MS: f64 = 15.0;
 
+/// One 10 ms Opus frame, decrypted.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame {
+    /// Counts 10 ms frames; also runs on between transmissions.
+    pub sequence: u32,
+    /// The last frame of a transmission.
+    pub last: bool,
+    pub opus: Vec<u8>,
+    /// The frame before this one, if it came along.
+    pub previous: Option<Vec<u8>>,
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Pull {
     /// Nobody is talking.
     Idle,
     /// Play this frame. With `squeeze`, blend both frames into one to catch up.
-    Frame { packet: VoicePacket, squeeze: Option<VoicePacket> },
+    Frame { packet: Frame, squeeze: Option<Frame> },
     /// A frame is missing; the decoder must invent one.
     Lost,
 }
@@ -38,7 +49,7 @@ pub struct Stats {
 
 #[derive(Default)]
 pub struct JitterBuffer {
-    packets: BTreeMap<i64, VoicePacket>,
+    packets: BTreeMap<i64, Frame>,
     /// Unwrapped sequence number of the newest packet.
     newest: Option<i64>,
     /// Next frame to play while playing; otherwise the first one not yet played.
@@ -61,13 +72,13 @@ impl JitterBuffer {
         self.lateness + MARGIN_MS
     }
 
-    pub fn push(&mut self, mut packet: VoicePacket, now: f64) {
+    pub fn push(&mut self, mut packet: Frame, now: f64) {
         // The copy of the frame before counts as that frame arriving late. So the delay grows by itself to
         // what repairing needs, as soon as something is lost.
         if let Some(opus) = packet.previous.take() {
             let sequence = packet.sequence.wrapping_sub(1);
             if self.newest.is_some_and(|_| self.misses(sequence)) {
-                self.insert(VoicePacket { sequence, last: false, opus, previous: None }, now);
+                self.insert(Frame { sequence, last: false, opus, previous: None }, now);
             }
         }
         self.insert(packet, now);
@@ -86,7 +97,7 @@ impl JitterBuffer {
         sequence >= self.next && !self.packets.contains_key(&sequence)
     }
 
-    fn insert(&mut self, packet: VoicePacket, now: f64) {
+    fn insert(&mut self, packet: Frame, now: f64) {
         let sequence = self.unwrap(packet.sequence);
         let transit = now - sequence as f64 * FRAME_MS;
         match self.newest {
@@ -160,7 +171,7 @@ impl JitterBuffer {
         }
     }
 
-    fn squeeze(&mut self, now: f64) -> Option<VoicePacket> {
+    fn squeeze(&mut self, now: f64) -> Option<Frame> {
         let delay = now - (self.base + self.next as f64 * FRAME_MS);
         if delay < self.delay_ms() + SHRINK_MS {
             self.long_for = 0;
@@ -181,8 +192,8 @@ impl JitterBuffer {
 mod tests {
     use super::*;
 
-    fn packet(sequence: u32) -> VoicePacket {
-        VoicePacket { sequence, last: false, opus: vec![1], previous: None }
+    fn packet(sequence: u32) -> Frame {
+        Frame { sequence, last: false, opus: vec![1], previous: None }
     }
 
     /// Small deterministic generator, 0 to 1
@@ -201,18 +212,18 @@ mod tests {
 
     /// `count` packets, each delayed by `delay(n)` ms or lost (None), pulled every 10 ms.
     fn run(first: u32, count: u32, mut delay: impl FnMut(u32) -> Option<f64>) -> Outcome {
-        let mut arrivals: Vec<(f64, VoicePacket)> = (0..count)
+        let mut arrivals: Vec<(f64, Frame)> = (0..count)
             .filter_map(|n| {
                 let mut p = packet(first.wrapping_add(n));
                 p.last = n == count - 1;
-                delay(n).map(|d| (n as f64 * 10.0 + d, p))
+                delay(n).map(|d| (f64::from(n) * 10.0 + d, p))
             })
             .collect();
         arrivals.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut arrivals = arrivals.into_iter().peekable();
         let (mut buffer, mut frames, mut last_sequence, mut end_delay) = (JitterBuffer::default(), 0, None, 0.0);
         for tick in 0..count + 100 {
-            let now = tick as f64 * 10.0 + 3.0;
+            let now = f64::from(tick) * 10.0 + 3.0;
             while arrivals.peek().is_some_and(|a| a.0 <= now) {
                 let (at, p) = arrivals.next().unwrap();
                 buffer.push(p, at);
@@ -221,8 +232,8 @@ mod tests {
                 let sequence = squeeze.as_ref().unwrap_or(&packet).sequence.wrapping_sub(first);
                 assert!(last_sequence.is_none_or(|l| sequence > l), "frames out of order");
                 last_sequence = Some(sequence);
-                end_delay = now - sequence as f64 * 10.0;
-                frames += 1 + squeeze.is_some() as u32;
+                end_delay = now - f64::from(sequence) * 10.0;
+                frames += 1 + u32::from(squeeze.is_some());
             }
         }
         Outcome { buffer, frames, end_delay }
@@ -246,7 +257,7 @@ mod tests {
     fn loss_is_reported_but_does_not_add_delay() {
         let mut seed = 7;
         let r = run(0, 3000, |n| (noise(&mut seed) > 0.05 || n == 0 || n == 2999).then_some(20.0));
-        assert_eq!(r.frames as u64 + r.buffer.stats.lost, 3000);
+        assert_eq!(u64::from(r.frames) + r.buffer.stats.lost, 3000);
         assert!((100..200).contains(&r.buffer.stats.lost), "{}", r.buffer.stats.lost);
         assert!(r.end_delay <= 50.0, "{}", r.end_delay);
     }
@@ -255,9 +266,9 @@ mod tests {
     fn copies_repair_single_losses() {
         let (mut buffer, mut seed, mut lost, mut played) = (JitterBuffer::default(), 7, 0, 0);
         for n in 0..3000u32 {
-            let now = n as f64 * 10.0;
+            let now = f64::from(n) * 10.0;
             if n == 0 || noise(&mut seed) > 0.05 {
-                buffer.push(VoicePacket { previous: (n > 0).then(|| vec![2]), ..packet(n) }, now);
+                buffer.push(Frame { previous: (n > 0).then(|| vec![2]), ..packet(n) }, now);
             }
             match buffer.pull(now + 3.0) {
                 Pull::Frame { .. } => played += 1,
@@ -282,7 +293,7 @@ mod tests {
     #[test]
     fn delay_recovers_after_a_spike() {
         // Everything sent during a 200 ms outage arrives at its end
-        let r = run(0, 6000, |n| Some(if (500..520).contains(&n) { 20.0 + (520 - n) as f64 * 10.0 } else { 20.0 }));
+        let r = run(0, 6000, |n| Some(if (500..520).contains(&n) { 20.0 + f64::from(520 - n) * 10.0 } else { 20.0 }));
         assert!(r.end_delay < 60.0, "{}", r.end_delay);
     }
 
@@ -290,13 +301,26 @@ mod tests {
     fn silence_ends_a_transmission_whose_last_packet_was_lost() {
         let mut buffer = JitterBuffer::default();
         for n in 0..20 {
-            buffer.push(packet(n), n as f64 * 10.0);
+            buffer.push(packet(n), f64::from(n) * 10.0);
         }
-        let idle = (0..60).filter(|t| buffer.pull(*t as f64 * 10.0) == Pull::Idle).count();
+        let idle = (0..60).filter(|t| buffer.pull(f64::from(*t) * 10.0) == Pull::Idle).count();
         assert!(!buffer.is_playing());
         assert!(idle >= 25, "{idle}");
         // The next one starts normally
         buffer.push(packet(300), 3000.0);
         assert_eq!(buffer.pull(3010.0), Pull::Frame { packet: packet(300), squeeze: None });
+    }
+
+    #[test]
+    fn senseless_numbers_do_no_harm() {
+        let (mut buffer, mut seed) = (JitterBuffer::default(), 3);
+        for n in 0..200_000u32 {
+            let wild = (noise(&mut seed) * f64::from(u32::MAX)) as u32;
+            let sequence = if n % 3 == 0 { wild } else { n };
+            let previous = (n % 2 == 0).then(|| vec![1]);
+            buffer.push(Frame { last: wild.is_multiple_of(7), previous, ..packet(sequence) }, f64::from(n));
+            buffer.pull(f64::from(n) + f64::from(wild % 50));
+            assert!(buffer.packets.len() <= MAX_PACKETS && buffer.delay_ms() <= MAX_DELAY_MS + MARGIN_MS);
+        }
     }
 }
