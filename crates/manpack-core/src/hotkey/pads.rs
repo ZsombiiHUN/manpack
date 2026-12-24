@@ -15,7 +15,7 @@ pub fn button_name(button: u16) -> String {
 }
 
 /// The directions of a hat in one position. Between two directions, both count.
-#[cfg_attr(target_os = "macos", expect(dead_code, reason = "macOS has no controllers so far"))]
+#[cfg_attr(target_os = "macos", allow(dead_code, reason = "macOS has no controllers so far, only the tests use this"))]
 fn hat_buttons(hat: u16, position: i64, lowest: i64, highest: i64) -> impl Iterator<Item = u16> {
     let steps = highest - lowest + 1;
     // Anything else means that nobody touches it
