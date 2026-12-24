@@ -172,8 +172,8 @@ fn is_tone(level: f32) -> bool {
 fn talking_channels_volume_and_deafening() {
     let config = Config {
         channels: vec![
-            Channel { name: "A".into(), password: String::new(), bitrate: 48_000 },
-            Channel { name: "B".into(), password: "secret".into(), bitrate: 24_000 },
+            Channel { name: "A".into(), ..Channel::default() },
+            Channel { name: "B".into(), password: "secret".into(), bitrate: 24_000, ..Channel::default() },
         ],
         ..config()
     };
@@ -469,7 +469,7 @@ fn plugin_written_in_c() {
     };
     saw(
         &a,
-        "connected own=1 name=Ann tiny=Ann uid=64 server=Manpack server clients=1 channels=2 first=Lobby bitrate=48000 in=1 missing=-1",
+        "connected own=1 name=Ann tiny=Ann uid=64 server=Manpack server clients=1 channels=7 first=Lobby bitrate=48000 in=1 missing=-1",
     );
     saw(&a, "[probe] joined");
     for p in [&a, &b] {
@@ -558,4 +558,84 @@ fn muting_and_microphone_control() {
     // The user's own mute wins over a plugin
     a.manpack.set_mic_muted(true);
     wait("the mute", || !sending());
+}
+
+/// Whoever comes late hears at once, and nobody notices the change of keys after somebody left.
+#[test]
+fn voice_goes_on_while_people_come_and_go() {
+    let server = TestServer::new();
+    let (a, b, c) = (Peer::new("a"), Peer::new("b"), Peer::new("c"));
+    for p in [&a, &b, &c] {
+        p.connect(server.address);
+    }
+    wait("all to see each other", || [&a, &b, &c].iter().all(|p| p.sees() == 3));
+    a.tone.store(true, Relaxed);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(is_tone(c.listen(200).0));
+    b.heard.lock().unwrap().clear();
+    c.manpack.disconnect();
+    let late = Peer::new("late");
+    late.connect(server.address);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(is_tone(late.listen(200).0));
+    // Longer than the pause before the keys change
+    std::thread::sleep(Duration::from_millis(4500));
+    let blocks: Vec<_> = b.heard.lock().unwrap().iter().map(|h| h.1).collect();
+    let good = blocks.iter().filter(|level| (TONE * 0.7..TONE * 1.4).contains(*level)).count();
+    assert!(good * 100 >= blocks.len() * 98, "{good} of {}", blocks.len());
+    assert!(is_tone(late.listen(200).0));
+    for p in [&a, &b, &late] {
+        assert!(!p.log().contains("decrypt") && !p.log().contains("Warning"), "{}", p.log());
+    }
+}
+
+#[test]
+fn channels_inside_channels_and_temporary_ones() {
+    let inner = Channel { name: "Small".into(), max_clients: 1, ..Channel::default() };
+    let config = Config {
+        channels: vec![
+            Channel { name: "Lobby".into(), topic: "Welcome".into(), ..Channel::default() },
+            Channel { name: "Ops".into(), bitrate: 32_000, channels: vec![inner], ..Channel::default() },
+        ],
+        ..config()
+    };
+    let server = TestServer::start(config, generate_certificate().unwrap());
+    let (a, b) = (Peer::new("a"), Peer::new("b"));
+    a.connect(server.address);
+    b.connect(server.address);
+    wait("both to see each other", || a.sees() == 2 && b.sees() == 2);
+    let tree = |p: &Peer| {
+        p.manpack.shared.with_model(|m| {
+            m.channel_tree().iter().map(|(depth, c)| format!("{depth}{}", c.name)).collect::<Vec<_>>().join(" ")
+        })
+    };
+    let channel =
+        |p: &Peer| p.manpack.shared.with_model(|m| m.own_channel().map(|c| c.name.clone()).unwrap_or_default());
+    assert_eq!(tree(&a), "0Lobby 0Ops 1Small");
+    a.manpack.join_channel(3, "");
+    wait("the move", || channel(&a) == "Small");
+    b.manpack.join_channel(3, "");
+    wait("the refusal", || b.log().contains("That channel is full."));
+
+    a.manpack.create_channel(2, " Raid ", "pw");
+    wait("the new channel", || channel(&a) == "Raid" && tree(&b) == "0Lobby 0Ops 1Small 1Raid");
+    let raid = b.manpack.shared.with_model(|m| m.channels.last().cloned().unwrap());
+    assert!(raid.temporary && raid.has_password && raid.bitrate == 32_000);
+    b.manpack.create_channel(2, "Raid", "");
+    wait("the refusal", || b.log().contains("with that name already"));
+    b.manpack.create_channel(raid.id, "Deeper", "");
+    wait("the refusal", || b.log().contains("cannot contain others"));
+    b.manpack.create_channel(0, "\n", "");
+    wait("the refusal", || b.log().contains("not allowed"));
+    b.manpack.join_channel(raid.id, "");
+    wait("the refusal", || b.log().contains("Wrong channel password"));
+    b.manpack.join_channel(raid.id, "pw");
+    wait("the move", || channel(&b) == "Raid");
+    a.tone.store(true, Relaxed);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(is_tone(b.listen(200).0));
+
+    a.manpack.join_channel(1, "");
+    b.manpack.disconnect();
+    wait("the channel to vanish", || tree(&a) == "0Lobby 0Ops 1Small");
 }

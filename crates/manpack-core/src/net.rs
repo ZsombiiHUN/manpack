@@ -1,5 +1,6 @@
 //! The connection to a server: login, reconnecting, and applying what the server says to the model.
 
+use crate::crypto::VoiceCrypto;
 use crate::plugin::Task;
 use crate::shared::{AudioEvent, Client, Connection, Link, Shared};
 use manpack_proto::*;
@@ -135,19 +136,19 @@ fn describe(e: &quinn::ConnectionError) -> String {
 }
 
 /// One connection from start to end. Also tells whether login worked.
-async fn session(shared: &Arc<Shared>, identity: &Identity, address: &str, password: &str) -> (Failure, bool) {
+async fn session(shared: &Arc<Shared>, identity: &Arc<Identity>, address: &str, password: &str) -> (Failure, bool) {
     match login(shared, identity, address, password).await {
         Err(failure) => (failure, false),
-        Ok((connection, recv)) => (online(shared, connection, recv).await, true),
+        Ok((connection, recv, crypto)) => (online(shared, connection, recv, &crypto).await, true),
     }
 }
 
 async fn login(
     shared: &Shared,
-    identity: &Identity,
+    identity: &Arc<Identity>,
     address: &str,
     password: &str,
-) -> Result<(quinn::Connection, quinn::RecvStream), Failure> {
+) -> Result<(quinn::Connection, quinn::RecvStream, Arc<VoiceCrypto>), Failure> {
     let connection = dial(address).await?;
     let fingerprint = peer_fingerprint(&connection).ok_or_else(|| temporary("the server has no certificate"))?;
     let known = parse_address(address).map(|(host, port)| format!("{host}:{port}")).unwrap_or_default();
@@ -166,7 +167,8 @@ async fn login(
     }
     let binding = session_binding(&connection).ok_or_else(|| temporary("secure login failed"))?;
     let (mut send, mut recv) = connection.open_bi().await.map_err(|e| temporary(describe(&e)))?;
-    let hello = identity.hello(&shared.settings().name, password, &binding);
+    let crypto = Arc::new(VoiceCrypto::new(identity.clone()).ok_or_else(|| temporary("could not make voice keys"))?);
+    let hello = identity.hello(&shared.settings().name, password, &binding, crypto.public().clone());
     manpack_proto::send(&mut send, &ClientMessage::Version(PROTOCOL_VERSION)).await.map_err(temporary)?;
     manpack_proto::send(&mut send, &ClientMessage::Hello(hello)).await.map_err(temporary)?;
     let answer = tokio::time::timeout(CONNECT_TIME, manpack_proto::recv(&mut recv, MAX_SERVER_MESSAGE))
@@ -174,18 +176,20 @@ async fn login(
         .map_err(|_| temporary("the server did not answer the login"))?
         .map_err(temporary)?;
     match answer {
-        ServerMessage::Welcome { you, server_name, channels, clients } => {
+        ServerMessage::Welcome { you, server_name, may_create_channels, channels, clients } => {
             let (sender, mut queue) = mpsc::unbounded_channel();
             // Queue our state before anyone else can send, so that it comes first
-            let link = Link { sender, connection: connection.clone(), binding };
+            let link = Link { sender, connection: connection.clone(), binding, crypto: crypto.clone() };
             shared.set_link(Some(link));
             shared.send_status();
             for (plugin, value) in shared.published_data() {
                 shared.send(ClientMessage::SetData { plugin, value });
             }
             shared.log(format!("Connected to {server_name}"));
+            clients.iter().filter(|info| info.id != you).for_each(|info| crypto.add(shared, info));
             shared.change_model(|m| {
                 m.connection = Connection::Online;
+                m.may_create_channels = may_create_channels;
                 m.own_id = you;
                 m.server_name = server_name;
                 m.server_uid = fingerprint;
@@ -201,18 +205,24 @@ async fn login(
                     }
                 }
             });
-            Ok((connection, recv))
+            Ok((connection, recv, crypto))
         }
         ServerMessage::Rejected(reason) => Err(Failure::Final(Connection::Failed(reason.to_string()))),
         _ => Err(temporary("the server sent an unexpected answer")),
     }
 }
 
-async fn online(shared: &Arc<Shared>, connection: quinn::Connection, mut recv: quinn::RecvStream) -> Failure {
+async fn online(
+    shared: &Arc<Shared>,
+    connection: quinn::Connection,
+    mut recv: quinn::RecvStream,
+    crypto: &VoiceCrypto,
+) -> Failure {
     let control = async {
+        crypto.enter(shared, &shared.with_model(|m| m.others_in_own_channel())).await;
         loop {
             match manpack_proto::recv(&mut recv, MAX_SERVER_MESSAGE).await {
-                Ok(message) => apply(shared, message),
+                Ok(message) => apply(shared, crypto, message).await,
                 Err(e) => break e.to_string(),
             }
         }
@@ -221,7 +231,7 @@ async fn online(shared: &Arc<Shared>, connection: quinn::Connection, mut recv: q
         loop {
             match connection.read_datagram().await {
                 Ok(datagram) => {
-                    if let Some(voice) = RelayedVoice::decode(&datagram) {
+                    if let Some(voice) = RelayedVoice::decode(&datagram).and_then(|v| crypto.open(shared, v)) {
                         let _ = shared.audio.send(AudioEvent::Voice(voice));
                     }
                 }
@@ -232,6 +242,7 @@ async fn online(shared: &Arc<Shared>, connection: quinn::Connection, mut recv: q
     let reason = tokio::select! {
         reason = control => reason,
         reason = voice => reason,
+        () = crypto.renew_after_leaving(shared) => String::new(),
     };
     match connection.close_reason() {
         Some(quinn::ConnectionError::ApplicationClosed(close)) => {
@@ -251,22 +262,49 @@ async fn online(shared: &Arc<Shared>, connection: quinn::Connection, mut recv: q
     }
 }
 
-fn apply(shared: &Shared, message: ServerMessage) {
+async fn apply(shared: &Shared, crypto: &VoiceCrypto, message: ServerMessage) {
+    let own_channel = || shared.with_model(|m| m.own_channel().map(|c| c.id));
     let task = match message {
         ServerMessage::Rejected(_) | ServerMessage::Welcome { .. } => None,
+        ServerMessage::ChannelAdded(info) => {
+            shared.change_model(|m| m.channels.push(info));
+            None
+        }
+        ServerMessage::ChannelRemoved { channel } => {
+            shared.change_model(|m| m.channels.retain(|c| c.id != channel));
+            None
+        }
+        ServerMessage::VoiceSecret { from, secret } => {
+            crypto.accept(shared, from, &secret);
+            None
+        }
         ServerMessage::ClientJoined(info) => {
-            let id = info.id;
+            let (id, channel) = (info.id, info.channel);
+            crypto.add(shared, &info);
             shared.change_model(|m| m.clients.insert(id, Client { info, talking: false }));
+            if own_channel() == Some(channel) {
+                crypto.welcome(shared, id).await;
+            }
             Some(Task::Joined(id))
         }
         ServerMessage::ClientLeft { client } => {
             shared.forget_client(client);
             let _ = shared.audio.send(AudioEvent::Left(client));
-            shared.change_model(|m| m.clients.remove(&client)).map(|_| Task::Left(client))
+            let left = shared.change_model(|m| m.clients.remove(&client));
+            crypto.remove(client, left.as_ref().is_some_and(|c| own_channel() == Some(c.info.channel)));
+            left.map(|_| Task::Left(client))
         }
         ServerMessage::ClientMoved { client, channel } => {
             let from = shared
                 .change_model(|m| m.clients.get_mut(&client).map(|c| std::mem::replace(&mut c.info.channel, channel)));
+            let here = own_channel();
+            if client == shared.with_model(|m| m.own_id) {
+                crypto.enter(shared, &shared.with_model(|m| m.others_in_own_channel())).await;
+            } else if here == Some(channel) {
+                crypto.welcome(shared, client).await;
+            } else if here == from {
+                crypto.left_channel();
+            }
             from.map(|from| Task::Moved(client, from, channel))
         }
         ServerMessage::ClientStatus { client, mic_muted, deafened } => {
@@ -292,7 +330,7 @@ fn apply(shared: &Shared, message: ServerMessage) {
         }
         ServerMessage::PluginMessage { from, plugin, data } => Some(Task::Message(from, plugin, data)),
         ServerMessage::Notice(text) => {
-            shared.log(text);
+            shared.notify(text);
             None
         }
     };

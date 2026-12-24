@@ -16,7 +16,7 @@ pub enum MicMode {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Bookmark {
     pub address: String,
-    #[serde(default)]
+    #[serde(default, with = "crate::secret")]
     pub password: String,
 }
 
@@ -175,6 +175,13 @@ mod tests {
         assert_eq!(names, ["Unit 5", "Unit 9", "Unit 8", "Unit 7", "Unit 6", "Unit 4", "Unit 3", "Unit 2"]);
         let text = toml::to_string_pretty(&s).unwrap();
         assert_eq!(toml::from_str::<Settings>(&text).unwrap(), s);
+        assert!(text.contains("protected:") && (cfg!(not(windows)) || !text.contains("secret5")), "{text}");
+        // Written before passwords were protected, and by another PC
+        let password = |line: &str| toml::from_str::<Bookmark>(&format!("address = 'a'\n{line}")).unwrap().password;
+        assert_eq!(password("password = 'plain'"), "plain");
+        for foreign in ["protected:00ff", "protected:x", "protected:é", "protected:"] {
+            assert_eq!(password(&format!("password = '{foreign}'")), "", "{foreign}");
+        }
         // Settings written before the list existed
         assert!(toml::from_str::<Settings>("name = 'Old'").unwrap().recent_servers.is_empty());
     }

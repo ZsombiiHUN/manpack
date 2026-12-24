@@ -1,5 +1,6 @@
 //! The Manpack client without its window.
 
+mod crypto;
 pub mod device;
 pub mod dsp;
 pub mod engine;
@@ -7,6 +8,7 @@ pub mod hotkey;
 pub mod jitter;
 mod net;
 pub mod plugin;
+mod secret;
 pub mod settings;
 mod shared;
 
@@ -15,7 +17,7 @@ pub use net::parse_address;
 pub use shared::*;
 
 use engine::Engine;
-use manpack_proto::{ChannelId, Identity};
+use manpack_proto::{ChannelId, ClientMessage, Identity};
 use plugin::{PluginInfo, Plugins, Task};
 use settings::Profile;
 use std::path::{Path, PathBuf};
@@ -122,6 +124,11 @@ impl Manpack {
 
     pub fn join_channel(&self, channel: ChannelId, password: &str) {
         self.shared.join_channel(channel, password);
+    }
+
+    /// Makes a temporary channel inside `parent` (0 for the top level) and joins it.
+    pub fn create_channel(&self, parent: ChannelId, name: &str, password: &str) {
+        self.shared.send(ClientMessage::CreateChannel { parent, name: name.to_owned(), password: password.to_owned() });
     }
 
     pub fn set_mic_muted(&self, muted: bool) {

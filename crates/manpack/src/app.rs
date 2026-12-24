@@ -1,17 +1,50 @@
 use crate::settings_page::SettingsPage;
 use crate::theme::{self, bold, dim};
-use crate::widgets::{icon_button, level_meter, line, person, primary_button, row, wide};
+use crate::widgets::{caret, choice, icon_button, level_meter, line, no_caret, person, primary_button, row, wide};
 use eframe::egui::{self, Align, Color32, Key, Layout, RichText, Ui};
 use egui_phosphor::fill as icon;
-use manpack_core::proto::{ChannelInfo, ClientId, MAX_NAME};
+use manpack_core::proto::{ChannelId, ChannelInfo, ClientId, MAX_NAME, MAX_PASSWORD};
 use manpack_core::settings::{Bookmark, MicMode};
 use manpack_core::{Client, Connection, Manpack, Model, hotkey};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 /// How long a name shows when its owner last spoke
 const HEARD_FOR: Duration = Duration::from_secs(60);
+
+/// From this many channels and people on, the list has a search field.
+const SEARCH_FROM: usize = 16;
+
+/// A question in front of the page
+enum Dialog {
+    Password {
+        channel: ChannelInfo,
+        password: String,
+    },
+    NewChannel {
+        /// The channel we are in, if it can have others inside
+        here: Option<ChannelInfo>,
+        inside: bool,
+        name: String,
+        password: String,
+    },
+}
+
+/// Per level, in points
+const INDENT: f32 = 18.0;
+
+/// Where a channel's row stands in the list
+struct Place {
+    depth: usize,
+    /// Some channel in the list has an arrow, so all rows leave room for one
+    arrows: bool,
+    /// It has channels inside, so it can be folded
+    folds: bool,
+    folded: bool,
+    /// People in the channels folded away
+    hidden: usize,
+}
 
 pub struct App {
     manpack: Manpack,
@@ -23,8 +56,10 @@ pub struct App {
     heard: HashMap<ClientId, Instant>,
     /// The connection is already in the list of recent servers
     remembered: bool,
-    /// The channel whose password is being typed
-    unlocking: Option<(ChannelInfo, String)>,
+    dialog: Option<Dialog>,
+    /// Channels whose inner channels are hidden
+    folded: HashSet<ChannelId>,
+    search: String,
 }
 
 impl App {
@@ -49,7 +84,9 @@ impl App {
             settings: SettingsPage::default(),
             heard: HashMap::new(),
             remembered: false,
-            unlocking: None,
+            dialog: None,
+            folded: HashSet::new(),
+            search: String::new(),
         };
         // Without a name yet, the page asks for one first
         if connect_to.is_some() && app.problem().is_none() {
@@ -188,13 +225,19 @@ impl App {
         });
     }
 
-    fn server_header(&self, ui: &mut Ui, model: &Model) {
+    fn server_header(&mut self, ui: &mut Ui, model: &Model) {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.set_min_height(44.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if icon_button(ui, icon::SIGN_OUT, "Leave", false).clicked() {
                     self.manpack.disconnect();
+                }
+                if model.may_create_channels && icon_button(ui, icon::PLUS, "New channel", false).clicked() {
+                    // Temporary channels cannot contain others
+                    let here = model.own_channel().filter(|c| !c.temporary).cloned();
+                    self.dialog =
+                        Some(Dialog::NewChannel { here, inside: false, name: String::new(), password: String::new() });
                 }
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -208,59 +251,134 @@ impl App {
                         Some(0) => ", under 1 ms away".to_owned(),
                         Some(ms) => format!(", {ms} ms away"),
                     };
-                    line(ui, dim(people + &delay).small());
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        ui.label(RichText::new(icon::SHIELD_CHECK).small().color(theme::LIVE))
+                            .on_hover_text("Voices are encrypted from person to person. The server cannot listen.");
+                        line(ui, dim(people + &delay).small());
+                    });
                 });
             });
         });
+        if model.channels.len() + model.clients.len() >= SEARCH_FROM {
+            ui.add(field(&mut self.search, false).hint_text("Find a channel or a person"));
+        } else {
+            self.search.clear();
+        }
         ui.add_space(4.0);
     }
 
     fn channel_page(&mut self, ui: &mut Ui, model: &Model) {
-        let own_channel = model.own_channel().map(|c| c.id);
+        let mut members: HashMap<ChannelId, Vec<&Client>> = HashMap::new();
+        for client in model.clients.values() {
+            members.entry(client.info.channel).or_default().push(client);
+        }
+        members.values_mut().for_each(|m| m.sort_by_cached_key(|c| c.info.name.to_lowercase()));
+        let tree = model.channel_tree();
+        let wanted = self.search.trim().to_lowercase();
+        let arrows = wanted.is_empty() && tree.iter().any(|(depth, _)| *depth > 0);
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            for channel in &model.channels {
-                let here = own_channel == Some(channel.id);
-                let mut members: Vec<_> = model.clients.values().filter(|c| c.info.channel == channel.id).collect();
-                members.sort_by_key(|c| c.info.name.to_lowercase());
-                let ink = if here || !members.is_empty() { theme::TEXT } else { theme::DIM };
-                let label = format!("Join {}", channel.name);
-                let fill = if here { theme::CARD } else { Color32::TRANSPARENT };
-                let response = row(
-                    ui,
-                    &label,
-                    36.0,
-                    fill,
-                    |ui| {
-                        if !members.is_empty() {
-                            ui.label(dim(members.len().to_string()).small());
-                        }
-                    },
-                    |ui| {
-                        let symbol = if channel.has_password { icon::LOCK_KEY } else { icon::USERS };
-                        ui.label(dim(symbol).size(17.0));
-                        line(ui, bold(&channel.name, 15.0).color(ink));
-                    },
-                );
-                if !here {
-                    let hint = if channel.has_password { "Click to join, needs a password" } else { "Click to join" };
-                    if response.on_hover_text(hint).clicked() {
-                        if channel.has_password {
-                            self.unlocking = Some((channel.clone(), String::new()));
-                        } else {
-                            self.manpack.join_channel(channel.id, "");
-                        }
+            let mut shown = 0;
+            let mut at = 0;
+            while let Some(&(depth, channel)) = tree.get(at) {
+                let inner = tree[at + 1..].iter().take_while(|(d, _)| *d > depth).count();
+                let folded = self.folded.contains(&channel.id) && wanted.is_empty();
+                let mut people = members.get(&channel.id).cloned().unwrap_or_default();
+                let below = &tree[at + 1..=at + inner];
+                let hidden = match folded {
+                    true => below.iter().filter_map(|(_, c)| members.get(&c.id)).map(Vec::len).sum(),
+                    false => 0,
+                };
+                at += if folded { inner + 1 } else { 1 };
+                if !wanted.is_empty() && !channel.name.to_lowercase().contains(&wanted) {
+                    people.retain(|c| c.info.name.to_lowercase().contains(&wanted));
+                    if people.is_empty() {
+                        continue;
                     }
                 }
-                for client in members {
-                    self.client_row(ui, model, client);
+                let depth = if wanted.is_empty() { depth } else { 0 };
+                let place = Place { depth, arrows, folds: inner > 0 && wanted.is_empty(), folded, hidden };
+                self.channel_row(ui, model, channel, &people, &place);
+                for client in people {
+                    self.client_row(ui, model, client, &place);
                 }
-                ui.add_space(8.0);
+                shown += 1;
+                ui.add_space(4.0);
+            }
+            if shown == 0 {
+                ui.label(dim("Nothing found."));
             }
         });
     }
 
-    fn client_row(&self, ui: &mut Ui, model: &Model, client: &Client) {
+    fn channel_row(&mut self, ui: &mut Ui, model: &Model, channel: &ChannelInfo, people: &[&Client], place: &Place) {
+        let here = model.clients.get(&model.own_id).is_some_and(|c| c.info.channel == channel.id);
+        let count = people.len() + place.hidden;
+        let limit = channel.max_clients as usize;
+        let ink = if here || count > 0 { theme::TEXT } else { theme::DIM };
+        let fill = if here { theme::CARD } else { Color32::TRANSPARENT };
+        let mut fold = false;
+        let response = row(
+            ui,
+            &format!("Join {}", channel.name),
+            36.0,
+            fill,
+            |ui| {
+                if limit > 0 {
+                    ui.label(dim(format!("{count}/{limit}")).small());
+                } else if count > 0 {
+                    ui.label(dim(count.to_string()).small());
+                }
+            },
+            |ui| {
+                ui.add_space(place.depth as f32 * INDENT);
+                if place.folds {
+                    let label = format!("{} {}", if place.folded { "Unfold" } else { "Fold" }, channel.name);
+                    fold = caret(ui, !place.folded, &label).clicked();
+                } else if place.arrows {
+                    no_caret(ui);
+                }
+                let symbol = match (channel.has_password, channel.temporary) {
+                    (true, _) => icon::LOCK_KEY,
+                    (_, true) => icon::CLOCK,
+                    _ => icon::USERS,
+                };
+                ui.label(dim(symbol).size(17.0));
+                ui.label(bold(&channel.name, 15.0).color(ink));
+                if !channel.topic.is_empty() {
+                    line(ui, dim(&channel.topic).small());
+                }
+            },
+        );
+        if fold {
+            if !self.folded.remove(&channel.id) {
+                self.folded.insert(channel.id);
+            }
+            return;
+        }
+        let mut hint = channel.topic.clone();
+        if !hint.is_empty() {
+            hint.push('\n');
+        }
+        hint += match (here, channel.has_password) {
+            (true, _) => "You are here",
+            (_, true) => "Click to join, needs a password",
+            _ => "Click to join",
+        };
+        if channel.temporary {
+            hint += "\nGoes away when the last person leaves";
+        }
+        if response.on_hover_text(hint).clicked() && !here {
+            if channel.has_password {
+                self.dialog = Some(Dialog::Password { channel: channel.clone(), password: String::new() });
+            } else {
+                self.manpack.join_channel(channel.id, "");
+            }
+        }
+    }
+
+    fn client_row(&self, ui: &mut Ui, model: &Model, client: &Client, place: &Place) {
         let info = &client.info;
         let own = info.id == model.own_id;
         let volume = self.manpack.shared.with_settings(|s| s.volumes.get(&info.uid).copied());
@@ -290,7 +408,10 @@ impl App {
                 }
             },
             |ui| {
-                ui.add_space(18.0);
+                ui.add_space((place.depth + 1) as f32 * INDENT);
+                if place.arrows {
+                    no_caret(ui);
+                }
                 person(ui, egui::Id::unique(("person", info.id)), &info.name, client.talking, 26.0);
                 ui.add_space(2.0);
                 if own {
@@ -336,6 +457,9 @@ impl App {
         let live = controls.transmitting.load(Relaxed);
         let level = controls.level();
         let devices = manpack_core::lock(&self.manpack.shared.devices).clone();
+        if let Some(text) = self.manpack.shared.notice() {
+            notice(ui, |ui| ui.label(text));
+        }
         for (what, state) in [("Microphone", devices.input), ("Speakers", devices.output)] {
             if let Err(e) = state {
                 ui.label(RichText::new(format!("{what}: {e}")).color(theme::ALERT));
@@ -395,19 +519,40 @@ impl App {
         });
     }
 
-    fn password_window(&mut self, ctx: &egui::Context) {
-        let Some((channel, password)) = &mut self.unlocking else { return };
+    fn dialog_window(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = &mut self.dialog else { return };
+        // Some(true) to go on, Some(false) to give up
         let mut answer = None;
-        let shown = egui::Modal::new(egui::Id::unique("channel password")).show(ctx, |ui| {
+        let shown = egui::Modal::new(egui::Id::unique("dialog")).show(ctx, |ui| {
             ui.set_width(280.0);
-            ui.heading(&channel.name);
-            let label = ui.label(dim("Channel password"));
-            let field = ui.add(field(password, true)).labelled_by(label.id);
-            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            if !field.has_focus() && !enter {
-                field.request_focus();
-            }
-            if primary_button(ui, true, "Join").clicked() || enter {
+            let (ready, action) = match dialog {
+                Dialog::Password { channel, password } => {
+                    ui.heading(&channel.name);
+                    if question(ui, "Channel password", password, true, true) {
+                        answer = Some(true);
+                    }
+                    (true, "Join")
+                }
+                Dialog::NewChannel { here, inside, name, password } => {
+                    ui.heading("New channel");
+                    let ready =
+                        !name.trim().is_empty() && name.trim().len() <= MAX_NAME && password.len() <= MAX_PASSWORD;
+                    let entered = question(ui, "Name", name, false, true)
+                        | question(ui, "Password, if it should have one", password, true, false);
+                    if entered && ready {
+                        answer = Some(true);
+                    }
+                    if let Some(here) = here {
+                        ui.label(dim("Where"));
+                        ui.add_space(-4.0);
+                        let short: String = here.name.chars().take(14).collect();
+                        choice(ui, inside, &[(false, "On its own"), (true, &format!("In {short}"))]);
+                    }
+                    ui.label(dim("It goes away when the last person leaves.").small());
+                    (ready, "Create and join")
+                }
+            };
+            if primary_button(ui, ready, action).clicked() {
                 answer = Some(true);
             }
             if wide(ui, egui::Button::new("Cancel"), 36.0).clicked() {
@@ -415,10 +560,16 @@ impl App {
             }
         });
         if answer == Some(true) {
-            self.manpack.join_channel(channel.id, password);
+            match dialog {
+                Dialog::Password { channel, password } => self.manpack.join_channel(channel.id, password),
+                Dialog::NewChannel { here, inside, name, password } => {
+                    let parent = here.as_ref().filter(|_| *inside).map_or(0, |c| c.id);
+                    self.manpack.create_channel(parent, name.trim(), password);
+                }
+            }
         }
         if answer.is_some() || shown.should_close() {
-            self.unlocking = None;
+            self.dialog = None;
         }
     }
 }
@@ -426,7 +577,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let model = self.manpack.shared.with_model(Model::clone);
+        let model = self.manpack.shared.model();
         let online = model.connection == Connection::Online;
         if online && !self.remembered {
             self.manpack.shared.change_settings(|s| s.remember_server(&model.server_name));
@@ -453,13 +604,31 @@ impl eframe::App for App {
                 }
             });
         }
-        self.password_window(&ctx);
-        // For the level meter; nothing moves while the window is hidden
+        if !online {
+            self.dialog = None;
+            self.folded.clear();
+        }
+        self.dialog_window(&ctx);
+        // For the level meter. Behind a game only the seconds since somebody spoke move on; whatever else changes
+        // asks for a new picture itself.
         if !ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
-            let pace = if ctx.input(|i| i.focused) { 50 } else { 200 };
+            let pace = if ctx.input(|i| i.focused) { 50 } else { 1000 };
             ctx.request_repaint_after(Duration::from_millis(pace));
         }
     }
+}
+
+/// A labelled field in a dialog. True when the user pressed Enter in it.
+fn question(ui: &mut Ui, label: &str, value: &mut String, secret: bool, first: bool) -> bool {
+    let label = ui.label(dim(label));
+    ui.add_space(-4.0);
+    let field = ui.add(field(value, secret)).labelled_by(label.id);
+    let nothing_focused = ui.memory(|m| m.focused().is_none());
+    let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    if first && nothing_focused && !entered {
+        field.request_focus();
+    }
+    entered
 }
 
 fn field(value: &mut String, secret: bool) -> egui::TextEdit<'_> {
@@ -467,7 +636,7 @@ fn field(value: &mut String, secret: bool) -> egui::TextEdit<'_> {
 }
 
 /// Something went wrong and the user should read it
-fn notice(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+fn notice<T>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> T) {
     egui::Frame::new().fill(theme::ALERT_FILL).corner_radius(8.0).inner_margin(12.0).show(ui, |ui| {
         ui.set_width(ui.available_width());
         content(ui);

@@ -31,7 +31,7 @@ fn main() {
                 manpack.connect(&server, "");
                 let start = Instant::now();
                 let turn = 5 * 100; // blocks
-                for tick in 0usize.. {
+                for tick in 0..usize::MAX {
                     let mut block = [0f32; FRAME];
                     if (tick / turn) % count == n {
                         let at = tick * FRAME % (speech.len() - FRAME);

@@ -9,9 +9,10 @@ pub use config::{Channel, Config, Error};
 
 use limit::{Bucket, LossMeter};
 use manpack_proto::*;
-use state::{Session, State};
+use state::{Session, State, User};
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::atomic::Ordering::Acquire;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::{Semaphore, mpsc};
@@ -51,7 +52,7 @@ impl Server {
         let endpoint = quinn::Endpoint::server(server_config(cert, key)?, config.listen)
             .map_err(|e| format!("cannot listen on UDP {}: {e}", config.listen))?;
         let address = endpoint.local_addr()?;
-        let hub = Arc::new(Hub { state: Mutex::new(State::new(&config)), config });
+        let hub = Arc::new(Hub { state: Mutex::new(State::new(&config)), password: config.password });
         let accepting = endpoint.clone();
         tokio::spawn(async move {
             let logins = Arc::new(Semaphore::new(MAX_LOGINS));
@@ -93,7 +94,7 @@ impl Server {
 }
 
 struct Hub {
-    config: Config,
+    password: String,
     state: Mutex<State>,
 }
 
@@ -147,16 +148,18 @@ impl Hub {
             return Some(Err(Reject::BadIdentity));
         };
         let name = hello.name.trim();
-        if name.is_empty() || name.len() > MAX_NAME || name.chars().any(char::is_control) {
+        if !valid_name(name) {
             return Some(Err(Reject::BadName));
         }
-        if !password_ok(&self.config.password, hello.password_proof, binding) {
+        if !password_ok(&self.password, hello.password_proof, binding) {
             return Some(Err(Reject::WrongPassword));
         }
         let (sender, queue) = mpsc::channel(QUEUE);
         let session =
             Session { connection: connection.clone(), queue: sender, muted: Default::default(), lossy: false };
-        let result = self.state().join(name, &uid, session);
+        let user =
+            User { name: name.to_owned(), uid: uid.clone(), public_key: hello.public_key, voice_key: hello.voice_key };
+        let result = self.state().join(user, session);
         if let Ok(id) = &result {
             println!("{name} joined as {id} from {} ({})", connection.remote_address(), &uid[..12]);
         }
@@ -184,14 +187,23 @@ impl Hub {
         let voice = async {
             // 100 frames per second, with room for bursts after a network hiccup
             let mut bucket = Bucket::new(120.0, 200.0);
+            let changes = self.state().changes();
+            let (mut seen, mut listeners) = (None, Vec::new());
             while let Ok(packet) = connection.read_datagram().await {
                 if bucket.take()
                     && let Some((full, slim)) = RelayedVoice::wrap(id, &packet)
                 {
                     let (full, slim) = (bytes::Bytes::from(full), bytes::Bytes::from(slim));
-                    for (listener, lossy) in self.state().listeners(id) {
+                    // Asking who listens needs the lock everybody shares, so only when it may have changed.
+                    // Read first: a change in between is then noticed at the next packet.
+                    let now = changes.load(Acquire);
+                    if seen != Some(now) {
+                        listeners = self.state().listeners(id);
+                        seen = Some(now);
+                    }
+                    for (listener, lossy) in &listeners {
                         // Fails only if the listener is going away or its path is too narrow
-                        let _ = listener.send_datagram(if lossy { full.clone() } else { slim.clone() });
+                        let _ = listener.send_datagram(if *lossy { full.clone() } else { slim.clone() });
                     }
                 }
             }
@@ -223,14 +235,23 @@ impl Hub {
         match message {
             ClientMessage::Version(_) | ClientMessage::Hello(_) => return false,
             ClientMessage::JoinChannel { channel, password_proof } => {
-                let wanted = (channel as usize).checked_sub(1).and_then(|i| self.config.channels.get(i));
-                match wanted {
-                    None => state.notice(id, "That channel does not exist."),
-                    Some(c) if !password_ok(&c.password, password_proof, binding) => {
-                        state.notice(id, "Wrong channel password.")
-                    }
-                    Some(_) => state.move_to(id, channel),
+                let opens = |password: &str| password_ok(password, password_proof, binding);
+                if let Err(refusal) = state.join_channel(id, channel, opens) {
+                    state.notice(id, refusal);
                 }
+            }
+            ClientMessage::CreateChannel { parent, name, password } => {
+                if !valid_name(name.trim()) || password.len() > MAX_PASSWORD {
+                    state.notice(id, "That channel name or password is not allowed.");
+                } else if let Err(refusal) = state.create_channel(id, parent, name.trim(), password) {
+                    state.notice(id, refusal);
+                }
+            }
+            ClientMessage::ShareSecret(secrets) => {
+                if secrets.len() > MAX_SHARED_SECRETS || secrets.iter().any(|(_, s)| s.len() > MAX_SHARED_SECRET) {
+                    return false;
+                }
+                state.share_secrets(id, secrets);
             }
             ClientMessage::SetStatus { mic_muted, deafened } => state.set_status(id, mic_muted, deafened),
             ClientMessage::MuteClients { clients, muted } => state.mute(id, &clients, muted),
@@ -249,6 +270,10 @@ impl Hub {
         }
         true
     }
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= MAX_NAME && !name.chars().any(char::is_control)
 }
 
 fn password_ok(password: &str, proof: Option<[u8; 32]>, binding: &[u8; 32]) -> bool {

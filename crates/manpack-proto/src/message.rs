@@ -1,3 +1,4 @@
+use crate::VoiceKey;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -7,8 +8,15 @@ pub type ChannelId = u32;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ChannelInfo {
     pub id: ChannelId,
+    /// The channel this one is in; 0 at the top. Parents come before their children.
+    pub parent: ChannelId,
     pub name: String,
+    pub topic: String,
     pub has_password: bool,
+    /// How many people fit in; 0 for no limit.
+    pub max_clients: u16,
+    /// Made by a user, and gone when the last one leaves.
+    pub temporary: bool,
     /// Opus bitrate clients must use here, in bits per second.
     pub bitrate: u32,
 }
@@ -19,6 +27,8 @@ pub struct ClientInfo {
     pub name: String,
     /// Hash of the client's public key. Proven at login, so it cannot be faked.
     pub uid: String,
+    pub public_key: [u8; 32],
+    pub voice_key: VoiceKey,
     pub channel: ChannelId,
     pub mic_muted: bool,
     pub deafened: bool,
@@ -34,6 +44,8 @@ pub struct Hello {
     pub signature: Vec<u8>,
     /// Password hashed with the TLS session binding; None if no password was entered.
     pub password_proof: Option<[u8; 32]>,
+    /// Where to send voice secrets for this connection.
+    pub voice_key: VoiceKey,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -53,6 +65,14 @@ pub enum ClientMessage {
         channel: ChannelId,
         password_proof: Option<[u8; 32]>,
     },
+    /// Makes a temporary channel and joins it.
+    CreateChannel {
+        parent: ChannelId,
+        name: String,
+        password: String,
+    },
+    /// Our voice secret for people in our channel, each encrypted for its receiver.
+    ShareSecret(Vec<(ClientId, Vec<u8>)>),
     SetStatus {
         mic_muted: bool,
         deafened: bool,
@@ -102,8 +122,18 @@ pub enum ServerMessage {
     Welcome {
         you: ClientId,
         server_name: String,
+        /// Whether CreateChannel is allowed.
+        may_create_channels: bool,
         channels: Vec<ChannelInfo>,
         clients: Vec<ClientInfo>,
+    },
+    ChannelAdded(ChannelInfo),
+    ChannelRemoved {
+        channel: ChannelId,
+    },
+    VoiceSecret {
+        from: ClientId,
+        secret: Vec<u8>,
     },
     ClientJoined(ClientInfo),
     ClientLeft {

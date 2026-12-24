@@ -8,7 +8,8 @@ supports Manpack yet.
 ## Run it
 
 Server: start `manpack-server`. It writes `manpack-server.toml` (name, port, password, channels) and its
-certificate into the current folder. Players need UDP port 24800 open. Keep `server-key.der` secret, and keep both
+certificate into the current folder. Channels can have channels inside, a topic, a password and a limit; players can
+add temporary ones, unless you switch that off. Players need UDP port 24800 open. Keep `server-key.der` secret, and keep both
 `.der` files when you move the server: they are how players recognise it.
 
 Client: start `manpack`, enter a name and the server's address. `manpack --connect host:port` joins at once, and
@@ -26,8 +27,14 @@ To try it alone, `cargo run --example bots -- 127.0.0.1 speech.wav 3` adds talki
 
 ## How it works
 
-- **Network:** one QUIC connection per player, always encrypted between player and server. The server can hear
-  what it relays. Voice uses datagrams, everything else a reliable stream. Each voice packet repeats the frame before
+- **Encryption:** voice is encrypted end to end, from one player to the others in the channel, so the server cannot
+  listen. Every talker has their own AES-256-GCM key and gives it to each listener with HPKE (RFC 9180), signed with
+  their identity. The keys move on when somebody joins and are replaced a few seconds after somebody leaves. The server
+  still sees who is in which channel and who talks when, and it can read plugin messages. A dishonest server could
+  introduce a stranger under a familiar name (compare user IDs if that matters), and together with somebody in the
+  channel it could imitate a voice there. The method is described in
+  `crates/manpack-proto/src/e2e.rs`; nobody independent has audited it yet.
+- **Network:** one QUIC connection (TLS 1.3 with post-quantum key exchange) per player. Voice uses datagrams, everything else a reliable stream. Each voice packet repeats the frame before
   it; the server drops that copy for listeners who lose no packets.
 - **Identity:** a key pair on the player's PC, no accounts. Clients remember each server's certificate and warn when
   it changes.

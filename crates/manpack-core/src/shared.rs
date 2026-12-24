@@ -1,11 +1,13 @@
 //! State shared by the window, the network, the audio thread and the plugins.
 
+use crate::crypto::VoiceCrypto;
 use crate::plugin::Task;
 use crate::settings::{MicMode, Profile, Settings};
 use manpack_proto::*;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, mpsc};
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -39,6 +41,8 @@ pub struct Model {
     pub own_id: ClientId,
     pub server_name: String,
     pub server_uid: String,
+    /// Whether users may make channels here
+    pub may_create_channels: bool,
     pub channels: Vec<ChannelInfo>,
     pub clients: BTreeMap<ClientId, Client>,
 }
@@ -47,6 +51,28 @@ impl Model {
     pub fn own_channel(&self) -> Option<&ChannelInfo> {
         let own = self.clients.get(&self.own_id)?;
         self.channels.iter().find(|c| c.id == own.info.channel)
+    }
+
+    pub fn others_in_own_channel(&self) -> Vec<ClientId> {
+        let Some(own) = self.clients.get(&self.own_id) else { return Vec::new() };
+        let here = self.clients.values().filter(|c| c.info.channel == own.info.channel && c.info.id != own.info.id);
+        here.map(|c| c.info.id).collect()
+    }
+
+    /// Every channel below its parent, with its depth.
+    pub fn channel_tree(&self) -> Vec<(usize, &ChannelInfo)> {
+        let mut children: BTreeMap<ChannelId, Vec<&ChannelInfo>> = BTreeMap::new();
+        for channel in self.channels.iter().rev() {
+            children.entry(channel.parent).or_default().push(channel);
+        }
+        let mut tree = Vec::with_capacity(self.channels.len());
+        // Last one first
+        let mut waiting: Vec<_> = children.remove(&0).unwrap_or_default().into_iter().map(|c| (0, c)).collect();
+        while let Some((depth, channel)) = waiting.pop() {
+            tree.push((depth, channel));
+            waiting.extend(children.remove(&channel.id).unwrap_or_default().into_iter().map(|c| (depth + 1, c)));
+        }
+        tree
     }
 }
 
@@ -92,6 +118,9 @@ pub struct AudioView {
     pub gains: HashMap<ClientId, f32>,
     pub mic: crate::dsp::MicOptions,
     pub mic_mode: MicMode,
+    /// By a plugin
+    pub mic_blocked: bool,
+    pub mic_open: bool,
     pub voice_threshold: f32,
     pub output_gain: f32,
 }
@@ -109,6 +138,7 @@ pub struct Link {
     pub sender: UnboundedSender<ClientMessage>,
     pub connection: quinn::Connection,
     pub binding: [u8; 32],
+    pub crypto: Arc<VoiceCrypto>,
 }
 
 /// Input to the audio engine.
@@ -125,17 +155,20 @@ pub struct Shared {
     pub profile: Profile,
     pub controls: Controls,
     pub devices: Mutex<DeviceStatus>,
-    model: Mutex<Model>,
+    model: Mutex<Arc<Model>>,
     settings: Mutex<Settings>,
     unsaved: AtomicBool,
     view: RwLock<Arc<AudioView>>,
     wishes: Mutex<BTreeMap<String, PluginWishes>>,
     link: Mutex<Option<Link>>,
     log: Mutex<VecDeque<String>>,
+    notice: Mutex<Option<(Instant, String)>>,
     pub audio: mpsc::Sender<AudioEvent>,
     pub plugin_tasks: mpsc::Sender<Task>,
     pub repaint: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
+
+const NOTICE_TIME: Duration = Duration::from_secs(6);
 
 /// The name of each open device, or why there is none.
 #[derive(Clone, Debug, PartialEq)]
@@ -174,6 +207,7 @@ impl Shared {
             wishes: Mutex::default(),
             link: Mutex::new(None),
             log: Mutex::default(),
+            notice: Mutex::default(),
             audio,
             plugin_tasks,
             repaint: OnceLock::new(),
@@ -197,6 +231,18 @@ impl Shared {
         self.repaint();
     }
 
+    /// Logs something the user should see right now.
+    pub fn notify(&self, text: impl Into<String>) {
+        let text = text.into();
+        *lock(&self.notice) = Some((Instant::now(), text.clone()));
+        self.log(text);
+    }
+
+    /// The latest thing the user should see, for a few seconds.
+    pub fn notice(&self) -> Option<String> {
+        lock(&self.notice).as_ref().filter(|(at, _)| at.elapsed() < NOTICE_TIME).map(|(_, text)| text.clone())
+    }
+
     pub fn log_lines(&self) -> Vec<String> {
         lock(&self.log).iter().cloned().collect()
     }
@@ -206,27 +252,34 @@ impl Shared {
         read(&lock(&self.model))
     }
 
+    /// The model as it is now; costs next to nothing.
+    pub fn model(&self) -> Arc<Model> {
+        lock(&self.model).clone()
+    }
+
     pub fn change_model<T>(&self, change: impl FnOnce(&mut Model) -> T) -> T {
-        let result = change(&mut lock(&self.model));
+        let result = change(Arc::make_mut(&mut lock(&self.model)));
         self.refresh_view();
         self.repaint();
         result
     }
 
-    /// Cheaper than change_model, for the audio thread. False if nothing changed.
+    /// Cheaper than change_model, for the audio thread, which calls it only when something changed.
+    /// False if there is no such client.
     pub fn set_talking(&self, client: ClientId, talking: bool) -> bool {
-        let changed = match lock(&self.model).clients.get_mut(&client) {
-            Some(c) if c.talking != talking => {
-                c.talking = talking;
-                true
-            }
-            _ => false,
-        };
-        if changed {
-            self.repaint();
-            let _ = self.plugin_tasks.send(Task::Talking(client, talking));
+        let mut model = lock(&self.model);
+        match model.clients.get(&client) {
+            None => return false,
+            Some(c) if c.talking == talking => return true,
+            Some(_) => {}
         }
-        changed
+        if let Some(c) = Arc::make_mut(&mut model).clients.get_mut(&client) {
+            c.talking = talking;
+        }
+        drop(model);
+        self.repaint();
+        let _ = self.plugin_tasks.send(Task::Talking(client, talking));
+        true
     }
 
     pub fn settings(&self) -> Settings {
@@ -286,10 +339,11 @@ impl Shared {
         lock(&self.link).as_ref().is_some_and(|link| link.sender.send(message).is_ok())
     }
 
-    pub fn send_voice(&self, packet: &VoicePacket) {
+    /// Encrypts and sends one Opus frame of our own voice. `first` starts a transmission.
+    pub fn send_voice(&self, sequence: u32, first: bool, last: bool, opus: &[u8]) {
         if let Some(link) = &*lock(&self.link) {
             // Lost voice is not worth reporting
-            let _ = link.connection.send_datagram(packet.encode().into());
+            let _ = link.connection.send_datagram(link.crypto.seal(sequence, first, last, opus).encode().into());
         }
     }
 
@@ -320,12 +374,16 @@ impl Shared {
 
     /// Changes what a plugin wants, creating its entry if needed.
     pub fn with_wishes<T>(&self, plugin: &str, change: impl FnOnce(&mut PluginWishes) -> T) -> T {
-        change(lock(&self.wishes).entry(plugin.to_owned()).or_default())
-    }
-
-    pub fn mic_wishes(&self) -> (bool, bool) {
-        let wishes = lock(&self.wishes);
-        (wishes.values().any(|w| w.mic_blocked), wishes.values().any(|w| w.mic_open))
+        let mut wishes = lock(&self.wishes);
+        let entry = wishes.entry(plugin.to_owned()).or_default();
+        let before = (entry.mic_blocked, entry.mic_open);
+        let result = change(entry);
+        let changed = before != (entry.mic_blocked, entry.mic_open);
+        drop(wishes);
+        if changed {
+            self.refresh_view();
+        }
+        result
     }
 
     fn all_muted(&self) -> HashSet<ClientId> {
@@ -363,6 +421,8 @@ impl Shared {
         let before = self.all_muted();
         let had = lock(&self.wishes).remove(plugin);
         self.tell_mutes(&before);
+        // It may have held the microphone
+        self.refresh_view();
         if had.is_some_and(|w| !w.data.is_empty()) {
             self.send(ClientMessage::SetData { plugin: plugin.to_owned(), value: String::new() });
         }
@@ -402,6 +462,8 @@ fn build_view(model: &Model, settings: &Settings, wishes: &BTreeMap<String, Plug
             gain_db: settings.mic_gain_db,
         },
         mic_mode: settings.mic_mode,
+        mic_blocked: wishes.values().any(|w| w.mic_blocked),
+        mic_open: wishes.values().any(|w| w.mic_open),
         voice_threshold: settings.voice_threshold,
         output_gain: crate::dsp::db_to_gain(settings.output_gain_db),
     }

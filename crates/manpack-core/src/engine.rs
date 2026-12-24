@@ -16,6 +16,8 @@ const HANGOVER: u32 = 35;
 struct Remote {
     jitter: JitterBuffer,
     decoder: opus::Decoder,
+    /// What everybody else was told
+    talking: bool,
 }
 
 pub struct Engine {
@@ -28,8 +30,6 @@ pub struct Engine {
     sequence: u32,
     /// The last block was sent
     sending: bool,
-    /// The last frame that was sent, within a transmission
-    previous: Option<Vec<u8>>,
     hangover: u32,
     remotes: HashMap<ClientId, Remote>,
     sounds: Vec<(Vec<f32>, usize)>,
@@ -59,7 +59,6 @@ impl Engine {
             bitrate: 0,
             sequence: 0,
             sending: false,
-            previous: None,
             hangover: 0,
             remotes: HashMap::new(),
             sounds: Vec::new(),
@@ -72,7 +71,6 @@ impl Engine {
 
     fn wants_to_send(&mut self, view: &AudioView, speech: f32) -> bool {
         let controls = &self.shared.controls;
-        let (blocked, opened) = self.shared.mic_wishes();
         let gate = match view.mic_mode {
             MicMode::AlwaysOn => true,
             MicMode::PushToTalk => controls.push_to_talk.load(Relaxed),
@@ -85,9 +83,9 @@ impl Engine {
                 self.hangover > 0
             }
         };
-        let allowed = !blocked && view.online && !controls.mic_muted.load(Relaxed);
+        let allowed = !view.mic_blocked && view.online && !controls.mic_muted.load(Relaxed);
         controls.user_talking.store(gate && allowed, Relaxed);
-        (gate || opened) && allowed
+        (gate || view.mic_open) && allowed
     }
 
     /// One block from the microphone.
@@ -121,20 +119,13 @@ impl Engine {
         }
         if send && !self.sending {
             let _ = self.encoder.reset_state();
-            self.previous = None;
         }
         if self.bitrate != view.bitrate && self.encoder.set_bitrate(opus::Bitrate::Bits(view.bitrate)).is_ok() {
             self.bitrate = view.bitrate;
         }
-        let mut payload = [0u8; MAX_VOICE];
+        let mut payload = [0u8; MAX_VOICE - SEAL_OVERHEAD];
         if let Ok(length) = self.encoder.encode(&samples, &mut payload) {
-            let opus = payload[..length].to_vec();
-            self.shared.send_voice(&VoicePacket {
-                sequence: self.sequence,
-                last: !send,
-                previous: self.previous.replace(opus.clone()),
-                opus,
-            });
+            self.shared.send_voice(self.sequence, !self.sending, !send, &payload[..length]);
         }
         if send != self.sending {
             self.sending = send;
@@ -152,7 +143,7 @@ impl Engine {
                         std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                         std::collections::hash_map::Entry::Vacant(e) => {
                             let Ok(decoder) = opus::Decoder::new(SAMPLE_RATE, opus::Channels::Mono) else { continue };
-                            e.insert(Remote { jitter: JitterBuffer::default(), decoder })
+                            e.insert(Remote { jitter: JitterBuffer::default(), decoder, talking: false })
                         }
                     };
                     remote.jitter.push(voice.packet, now);
@@ -180,7 +171,9 @@ impl Engine {
 
         for (&client, remote) in &mut self.remotes {
             let voice = remote.next(now);
-            self.shared.set_talking(client, voice.is_some());
+            if remote.talking != voice.is_some() && self.shared.set_talking(client, voice.is_some()) {
+                remote.talking = voice.is_some();
+            }
             let Some(mut voice) = voice else { continue };
             if deafened || view.muted.contains(&client) {
                 continue;
@@ -195,7 +188,7 @@ impl Engine {
         }
 
         for (sound, position) in &mut self.sounds {
-            for (frame, s) in self.mix.chunks_mut(channels).zip(sound[*position..].chunks_exact(2)) {
+            for (frame, s) in self.mix.chunks_mut(channels).zip(sound[*position..].as_chunks::<2>().0) {
                 add_stereo(frame, s[0], s[1]);
             }
             *position = (*position + FRAME * 2).min(sound.len());

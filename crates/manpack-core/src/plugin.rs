@@ -495,6 +495,9 @@ unsafe extern "C" fn get_channel_int(host: H, channel: u32, field: i32) -> i32 {
         match field {
             api::CHANNEL_BITRATE => c.bitrate as i32,
             api::CHANNEL_HAS_PASSWORD => c.has_password as i32,
+            api::CHANNEL_PARENT => c.parent as i32,
+            api::CHANNEL_MAX_CLIENTS => c.max_clients as i32,
+            api::CHANNEL_TEMPORARY => c.temporary as i32,
             _ => -1,
         }
     })
@@ -509,7 +512,11 @@ unsafe extern "C" fn get_channel_string(
 ) -> usize {
     let text = unsafe { context(host) }.0.with_model(|m| {
         let c = m.channels.iter().find(|c| c.id == channel)?;
-        (field == api::CHANNEL_NAME).then(|| c.name.clone())
+        match field {
+            api::CHANNEL_NAME => Some(c.name.clone()),
+            api::CHANNEL_TOPIC => Some(c.topic.clone()),
+            _ => None,
+        }
     });
     unsafe { put_string(text, buffer, capacity) }
 }

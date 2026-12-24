@@ -2,6 +2,9 @@ use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::path::Path;
 
+/// Channels inside channels
+const MAX_DEPTH: usize = 8;
+
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -11,33 +14,57 @@ pub struct Config {
     pub listen: SocketAddr,
     pub password: String,
     pub max_clients: u16,
+    /// Users may make channels of their own, which vanish when empty.
+    pub temporary_channels: bool,
     #[serde(rename = "channel")]
     pub channels: Vec<Channel>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, default)]
 pub struct Channel {
     pub name: String,
-    #[serde(default)]
+    pub topic: String,
     pub password: String,
-    #[serde(default = "default_bitrate")]
     pub bitrate: u32,
+    /// 0 for no limit
+    pub max_clients: u16,
+    /// Channels inside this one
+    #[serde(rename = "channel")]
+    pub channels: Vec<Channel>,
 }
 
-fn default_bitrate() -> u32 {
-    48_000
+impl Default for Channel {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            topic: String::new(),
+            password: String::new(),
+            bitrate: 48_000,
+            max_clients: 0,
+            channels: Vec::new(),
+        }
+    }
 }
 
 impl Default for Config {
     fn default() -> Self {
-        let channel = |name: &str| Channel { name: name.into(), password: String::new(), bitrate: default_bitrate() };
+        let channel = |name: &str| Channel { name: name.into(), ..Channel::default() };
         Self {
             name: "Manpack server".into(),
             listen: ([0, 0, 0, 0], manpack_proto::DEFAULT_PORT).into(),
             password: String::new(),
             max_clients: 100,
-            channels: vec![channel("Lobby"), channel("Arma")],
+            temporary_channels: true,
+            channels: vec![
+                channel("Lobby"),
+                channel("Arma"),
+                Channel {
+                    channels: vec![channel("Room 1"), channel("Room 2"), channel("Room 3")],
+                    ..channel("Lounge")
+                },
+                channel("Away"),
+            ],
         }
     }
 }
@@ -54,12 +81,32 @@ password = ""
 
 max_clients = 100
 
-# Players start in the first channel. Optional per channel: password = "...", bitrate = 16000 to 128000.
+# Players may make channels of their own. They vanish when the last person leaves.
+temporary_channels = true
+
+# Players start in the first channel. Optional per channel:
+#   topic = "...", password = "...", bitrate = 16000 to 128000 (normally 48000), max_clients = 10
+# For channels inside a channel, write [[channel.channel]] below it, and [[channel.channel.channel]] one level deeper.
 [[channel]]
 name = "Lobby"
 
 [[channel]]
 name = "Arma"
+
+[[channel]]
+name = "Lounge"
+
+[[channel.channel]]
+name = "Room 1"
+
+[[channel.channel]]
+name = "Room 2"
+
+[[channel.channel]]
+name = "Room 3"
+
+[[channel]]
+name = "Away"
 "#;
 
 impl Config {
@@ -78,16 +125,36 @@ impl Config {
         if self.channels.is_empty() {
             return Err("the server needs at least one [[channel]]".into());
         }
-        for channel in &self.channels {
-            if channel.name.trim().is_empty() || channel.name.len() > manpack_proto::MAX_NAME {
-                return Err(format!("channel name {:?} is empty or too long", channel.name).into());
-            }
-            if !(16_000..=128_000).contains(&channel.bitrate) {
-                return Err(format!("channel {:?}: bitrate must be 16000 to 128000", channel.name).into());
-            }
+        check_channels(&self.channels, 1)?;
+        let count = count_channels(&self.channels);
+        if count > manpack_proto::MAX_CHANNELS {
+            return Err(format!("{count} channels are too many, at most {}", manpack_proto::MAX_CHANNELS).into());
         }
         Ok(())
     }
+}
+
+fn count_channels(channels: &[Channel]) -> usize {
+    channels.iter().map(|c| 1 + count_channels(&c.channels)).sum()
+}
+
+fn check_channels(channels: &[Channel], depth: usize) -> Result<(), Error> {
+    if depth > MAX_DEPTH {
+        return Err(format!("channels can be at most {MAX_DEPTH} levels deep").into());
+    }
+    for channel in channels {
+        if channel.name.trim().is_empty() || channel.name.len() > manpack_proto::MAX_NAME {
+            return Err(format!("channel name {:?} is empty or too long", channel.name).into());
+        }
+        if !(16_000..=128_000).contains(&channel.bitrate) {
+            return Err(format!("channel {:?}: bitrate must be 16000 to 128000", channel.name).into());
+        }
+        if channel.topic.len() > manpack_proto::MAX_TOPIC {
+            return Err(format!("channel {:?}: the topic is too long", channel.name).into());
+        }
+        check_channels(&channel.channels, depth + 1)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -99,5 +166,20 @@ mod tests {
         let parsed: Config = toml::from_str(TEMPLATE).unwrap();
         parsed.check().unwrap();
         assert_eq!(format!("{parsed:?}"), format!("{:?}", Config::default()));
+    }
+
+    #[test]
+    fn channels_nest_and_have_limits() {
+        let nested =
+            "[[channel]]\nname = 'A'\n[[channel.channel]]\nname = 'A1'\nmax_clients = 3\n[[channel]]\nname = 'B'";
+        let parsed: Config = toml::from_str(nested).unwrap();
+        parsed.check().unwrap();
+        assert_eq!((parsed.channels.len(), parsed.channels[0].channels[0].max_clients), (2, 3));
+        let deep = (1..=MAX_DEPTH + 1).map(|n| format!("[[channel{}]]\nname = 'x'\n", ".channel".repeat(n - 1)));
+        let deep: Config = toml::from_str(&deep.collect::<String>()).unwrap();
+        assert!(deep.check().unwrap_err().to_string().contains("levels deep"));
+        let many = Config { channels: vec![parsed.channels[1].clone(); 1001], ..Config::default() };
+        assert!(many.check().unwrap_err().to_string().contains("too many"));
+        assert!(toml::from_str::<Config>("[[channel]]\n").unwrap().check().is_err());
     }
 }

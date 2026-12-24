@@ -24,6 +24,11 @@ pub fn row(
     left: impl FnOnce(&mut Ui),
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    // On a large server most rows are scrolled away
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
     let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.08);
     ui.painter().rect_filled(rect, 6.0, fill.lerp_to_gamma(theme::RAISED, hover));
     focus_ring(ui, &response, 6.0);
@@ -35,6 +40,23 @@ pub fn row(
     child.style_mut().interaction.selectable_labels = false;
     right(&mut child);
     child.with_layout(Layout::left_to_right(Align::Center), left);
+    response
+}
+
+const CARET: egui::Vec2 = egui::vec2(18.0, 28.0);
+
+/// The room a caret would take, so that rows with and without one line up.
+pub fn no_caret(ui: &mut Ui) {
+    ui.allocate_exact_size(CARET, Sense::hover());
+}
+
+/// Folds a row's children away.
+pub fn caret(ui: &mut Ui, open: bool, label: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(CARET, Sense::click());
+    let symbol = if open { egui_phosphor::fill::CARET_DOWN } else { egui_phosphor::fill::CARET_RIGHT };
+    let ink = if response.hovered() { theme::TEXT } else { theme::DIM };
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, symbol, FontId::proportional(13.0), ink);
+    focus_ring(ui, &response, 4.0);
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
     response
 }

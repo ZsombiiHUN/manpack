@@ -2301,6 +2301,7 @@ version = "0.1.0"
 name = "manpack-proto"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "ed25519-dalek",
  "postcard",
  "quinn",

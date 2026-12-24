@@ -71,9 +71,13 @@ typedef uint32_t ManpackChannelId;
 /* get_channel_int */
 #define MANPACK_CHANNEL_BITRATE 1 /* Opus bits per second */
 #define MANPACK_CHANNEL_HAS_PASSWORD 2
+#define MANPACK_CHANNEL_PARENT 3      /* ID of the channel this one is in, 0 at the top level */
+#define MANPACK_CHANNEL_MAX_CLIENTS 4 /* 0 for no limit */
+#define MANPACK_CHANNEL_TEMPORARY 5   /* made by a user, goes away when empty */
 
 /* get_channel_string */
 #define MANPACK_CHANNEL_NAME 1
+#define MANPACK_CHANNEL_TOPIC 2
 
 /* get_local_int */
 #define MANPACK_LOCAL_VOICE_ACTIVATION 1 /* 1: voice activation or always on, 0: push-to-talk */

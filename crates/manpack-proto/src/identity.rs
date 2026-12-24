@@ -1,8 +1,8 @@
-use crate::Hello;
+use crate::{Hello, VoiceKey};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
 
-const HELLO_CONTEXT: &[u8] = b"manpack hello v1";
+const HELLO_CONTEXT: &[u8] = b"manpack hello v2";
 const PASSWORD_CONTEXT: &[u8] = b"manpack password v1";
 
 /// A user's key pair. The public half is who they are on every server; there are no accounts.
@@ -25,31 +25,44 @@ impl Identity {
         uid(&self.0.verifying_key().to_bytes())
     }
 
+    pub fn public_key(&self) -> [u8; 32] {
+        self.0.verifying_key().to_bytes()
+    }
+
+    /// The first part must be a constant that says what is signed, so that no signature serves two purposes.
+    pub(crate) fn sign(&self, parts: &[&[u8]]) -> Vec<u8> {
+        self.0.sign(&parts.concat()).to_bytes().to_vec()
+    }
+
     /// Signs this TLS session, so a Hello cannot be replayed on, or relayed to, another connection.
-    pub fn hello(&self, name: &str, password: &str, binding: &[u8; 32]) -> Hello {
+    pub fn hello(&self, name: &str, password: &str, binding: &[u8; 32], voice_key: VoiceKey) -> Hello {
         Hello {
             name: name.to_owned(),
-            public_key: self.0.verifying_key().to_bytes(),
-            signature: self.0.sign(&signed_bytes(binding)).to_bytes().to_vec(),
+            public_key: self.public_key(),
+            signature: self.sign(&[HELLO_CONTEXT, binding]),
             password_proof: password_proof(password, binding),
+            voice_key,
         }
     }
 }
 
-fn signed_bytes(binding: &[u8; 32]) -> Vec<u8> {
-    [HELLO_CONTEXT, binding].concat()
+pub(crate) fn verify(public_key: &[u8; 32], parts: &[&[u8]], signature: &[u8]) -> bool {
+    let (Ok(key), Ok(signature)) = (VerifyingKey::from_bytes(public_key), Signature::from_slice(signature)) else {
+        return false;
+    };
+    key.verify_strict(&parts.concat(), &signature).is_ok()
 }
 
-fn uid(public_key: &[u8; 32]) -> String {
+/// The hash of a public key: who somebody is.
+pub fn uid(public_key: &[u8; 32]) -> String {
     crate::tls::hex(&Sha256::digest(public_key))
 }
 
 /// Returns the client's UID if it holds the key it claims.
 pub fn verify_hello(hello: &Hello, binding: &[u8; 32]) -> Option<String> {
-    let key = VerifyingKey::from_bytes(&hello.public_key).ok()?;
-    let signature = Signature::from_slice(&hello.signature).ok()?;
-    key.verify_strict(&signed_bytes(binding), &signature).ok()?;
-    Some(uid(&hello.public_key))
+    let genuine = verify(&hello.public_key, &[HELLO_CONTEXT, binding], &hello.signature)
+        && hello.voice_key.is_from(&hello.public_key);
+    genuine.then(|| uid(&hello.public_key))
 }
 
 /// Proves knowledge of a password without sending it. None for an empty password.
@@ -67,15 +80,20 @@ pub fn password_proof(password: &str, binding: &[u8; 32]) -> Option<[u8; 32]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::VoiceKeyPair;
 
     #[test]
     fn hello_is_bound_to_key_and_session() {
         let id = Identity::generate();
-        let hello = id.hello("a", "", &[1; 32]);
+        let voice_key = |id: &Identity| VoiceKeyPair::generate(id).unwrap().public().clone();
+        let hello = id.hello("a", "", &[1; 32], voice_key(&id));
         assert_eq!(verify_hello(&hello, &[1; 32]), Some(id.uid()));
         assert_eq!(verify_hello(&hello, &[2; 32]), None);
         let mut forged = hello.clone();
-        forged.public_key = Identity::generate().hello("a", "", &[1; 32]).public_key;
+        forged.public_key = Identity::generate().public_key();
+        assert_eq!(verify_hello(&forged, &[1; 32]), None);
+        let mut forged = hello.clone();
+        forged.voice_key = voice_key(&Identity::generate());
         assert_eq!(verify_hello(&forged, &[1; 32]), None);
         assert_eq!(Identity::from_secret(id.secret()).uid(), id.uid());
     }

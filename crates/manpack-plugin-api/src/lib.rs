@@ -23,7 +23,11 @@ pub const SERVER_NAME: i32 = 1;
 pub const SERVER_UID: i32 = 2;
 pub const CHANNEL_BITRATE: i32 = 1;
 pub const CHANNEL_HAS_PASSWORD: i32 = 2;
+pub const CHANNEL_PARENT: i32 = 3;
+pub const CHANNEL_MAX_CLIENTS: i32 = 4;
+pub const CHANNEL_TEMPORARY: i32 = 5;
 pub const CHANNEL_NAME: i32 = 1;
+pub const CHANNEL_TOPIC: i32 = 2;
 
 pub const LOCAL_VOICE_ACTIVATION: i32 = 1;
 pub const LOCAL_USER_MIC_MUTED: i32 = 2;
