@@ -18,7 +18,7 @@ Admins can kick and ban from the app: put their user IDs (Settings, Identity) in
 Client: run the installer, which needs no administrator rights, or build it. Start `manpack`, enter a name and the server's address. `manpack --connect host:port` joins at once, and
 `manpack --profile folder` keeps a separate user with its own settings.
 
-The installed version looks for updates every six hours, downloads them and offers to restart; you can switch that off
+The installed version looks for updates at every start and every six hours, downloads them and offers to restart; you can switch that off
 under Settings, About. It takes only updates signed with the developers' key. The programs themselves have no Windows
 code signature yet, so SmartScreen warns about the installer.
 
