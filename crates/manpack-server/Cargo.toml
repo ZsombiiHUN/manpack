@@ -1,0 +1,14 @@
+[package]
+name = "manpack-server"
+description = "Self-hosted Manpack voice server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+manpack-proto.workspace = true
+bytes.workspace = true
+quinn.workspace = true
+serde.workspace = true
+tokio.workspace = true
+toml.workspace = true

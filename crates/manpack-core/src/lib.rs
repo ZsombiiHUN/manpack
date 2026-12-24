@@ -1,0 +1,183 @@
+//! The Manpack client without its window.
+
+pub mod device;
+pub mod dsp;
+pub mod engine;
+pub mod hotkey;
+pub mod jitter;
+mod net;
+pub mod plugin;
+pub mod settings;
+mod shared;
+
+pub use manpack_proto as proto;
+pub use net::parse_address;
+pub use shared::*;
+
+use engine::Engine;
+use manpack_proto::{ChannelId, Identity};
+use plugin::{PluginInfo, Plugins, Task};
+use settings::Profile;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+pub type Error = Box<dyn std::error::Error + Send + Sync>;
+
+pub struct Manpack {
+    pub shared: Arc<Shared>,
+    identity: Arc<Identity>,
+    plugins: Arc<Plugins>,
+    runtime: Option<tokio::runtime::Runtime>,
+    session: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    quit: Arc<AtomicBool>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl Manpack {
+    /// Starts everything, with this PC's audio devices.
+    pub fn start(profile: Profile) -> Result<Self, Error> {
+        let (mut manpack, engine) = Self::without_devices(profile)?;
+        let (shared, quit) = (manpack.shared.clone(), manpack.quit.clone());
+        manpack
+            .threads
+            .push(std::thread::Builder::new().name("audio".into()).spawn(move || device::run(&shared, engine, &quit))?);
+        let (shared, quit) = (manpack.shared.clone(), manpack.quit.clone());
+        manpack.threads.push(std::thread::Builder::new().name("hotkey".into()).spawn(move || {
+            for round in 0u32.. {
+                if quit.load(Relaxed) {
+                    break;
+                }
+                let down = hotkey::is_down(shared.with_settings(|s| s.push_to_talk_key));
+                shared.controls.push_to_talk.store(down, Relaxed);
+                if round % 200 == 0 {
+                    shared.save_settings();
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        })?);
+        for path in manpack.plugin_files() {
+            if manpack.shared.settings().enabled_plugins.contains(&file_name(&path)) {
+                manpack.load_plugin(&path);
+            }
+        }
+        Ok(manpack)
+    }
+
+    /// For tests and tools that feed the engine themselves.
+    pub fn without_devices(profile: Profile) -> Result<(Self, Engine), Error> {
+        let identity = Arc::new(profile.identity()?);
+        let settings = profile.load_settings()?;
+        let (audio, audio_events) = mpsc::channel();
+        let (plugin_tasks, tasks) = mpsc::channel();
+        let shared = Shared::new(profile, settings, audio, plugin_tasks);
+        let (plugins, plugin_thread) = Plugins::start(shared.clone(), tasks);
+        let engine = Engine::new(shared.clone(), plugins.clone(), audio_events)?;
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+        let manpack = Self {
+            shared,
+            identity,
+            plugins,
+            runtime: Some(runtime),
+            session: Mutex::new(None),
+            quit: Arc::default(),
+            threads: vec![plugin_thread],
+        };
+        Ok((manpack, engine))
+    }
+
+    pub fn uid(&self) -> String {
+        self.identity.uid()
+    }
+
+    pub fn connect(&self, address: &str, password: &str) {
+        self.disconnect();
+        let task = net::run(self.shared.clone(), self.identity.clone(), address.to_owned(), password.to_owned());
+        if let Some(runtime) = &self.runtime {
+            *lock(&self.session) = Some(runtime.spawn(task));
+        }
+    }
+
+    pub fn disconnect(&self) {
+        if let Some(task) = lock(&self.session).take() {
+            task.abort();
+            // Wait for it to be gone, or it could still change the model after we cleared it
+            if let Some(runtime) = &self.runtime {
+                let _ = runtime.block_on(task);
+            }
+        }
+        self.shared.close_link();
+        net::clear(&self.shared);
+        self.shared.change_model(|m| m.connection = Connection::Offline);
+    }
+
+    /// Accepts a server's new certificate.
+    pub fn trust(&self, address: &str, fingerprint: &str) {
+        self.shared.change_settings(|s| {
+            s.known_servers.insert(address.to_owned(), fingerprint.to_owned());
+        });
+    }
+
+    pub fn join_channel(&self, channel: ChannelId, password: &str) {
+        self.shared.join_channel(channel, password);
+    }
+
+    pub fn set_mic_muted(&self, muted: bool) {
+        self.shared.controls.mic_muted.store(muted, Relaxed);
+        self.shared.send_status();
+    }
+
+    pub fn set_deafened(&self, deafened: bool) {
+        self.shared.controls.deafened.store(deafened, Relaxed);
+        self.shared.send_status();
+    }
+
+    // ------------------------------------------------------------ plugins
+
+    pub fn plugin_files(&self) -> Vec<PathBuf> {
+        let mut files: Vec<_> = std::fs::read_dir(self.shared.profile.plugins())
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .filter(|path| path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dll")))
+            .collect();
+        files.sort();
+        files
+    }
+
+    pub fn loaded_plugins(&self) -> Vec<PluginInfo> {
+        self.plugins.list()
+    }
+
+    /// The result shows up in the log and in loaded_plugins().
+    pub fn load_plugin(&self, path: &Path) {
+        let _ = self.shared.plugin_tasks.send(Task::Load(path.to_owned()));
+    }
+
+    pub fn unload_plugin(&self, path: &Path) {
+        let _ = self.shared.plugin_tasks.send(Task::Unload(path.to_owned()));
+    }
+}
+
+pub fn file_name(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+impl Drop for Manpack {
+    fn drop(&mut self) {
+        self.shared.save_settings();
+        self.disconnect();
+        self.quit.store(true, Relaxed);
+        let _ = self.shared.plugin_tasks.send(Task::Quit);
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+        if let Some(runtime) = self.runtime.take() {
+            // Gives the goodbye packet a moment to leave
+            std::thread::sleep(Duration::from_millis(50));
+            runtime.shutdown_timeout(Duration::from_secs(1));
+        }
+    }
+}

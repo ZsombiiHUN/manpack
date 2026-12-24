@@ -1,0 +1,18 @@
+[package]
+name = "manpack-proto"
+description = "Manpack network protocol, identity and TLS setup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ed25519-dalek = "3"
+postcard = { version = "1", features = ["use-std"] }
+quinn.workspace = true
+quinn-proto = { version = "0.11", default-features = false }
+rand = "0.10"
+rcgen = "0.14"
+rustls.workspace = true
+serde.workspace = true
+sha2 = "0.11"
+thiserror = "2"

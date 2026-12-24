@@ -1,0 +1,133 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub type ClientId = u16;
+pub type ChannelId = u32;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ChannelInfo {
+    pub id: ChannelId,
+    pub name: String,
+    pub has_password: bool,
+    /// Opus bitrate clients must use here, in bits per second.
+    pub bitrate: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ClientInfo {
+    pub id: ClientId,
+    pub name: String,
+    /// Hash of the client's public key. Proven at login, so it cannot be faked.
+    pub uid: String,
+    pub channel: ChannelId,
+    pub mic_muted: bool,
+    pub deafened: bool,
+    /// What each plugin published about this client, by plugin ID.
+    pub data: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Hello {
+    pub name: String,
+    pub public_key: [u8; 32],
+    /// Signature over the TLS session binding.
+    pub signature: Vec<u8>,
+    /// Password hashed with the TLS session binding; None if no password was entered.
+    pub password_proof: Option<[u8; 32]>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub enum Target {
+    /// Everybody else in the sender's channel.
+    Channel,
+    /// These clients, as long as they are in the sender's channel.
+    Clients(Vec<ClientId>),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub enum ClientMessage {
+    /// Always first, and its layout never changes, so that a server can turn away other versions politely.
+    Version(u16),
+    Hello(Hello),
+    JoinChannel {
+        channel: ChannelId,
+        password_proof: Option<[u8; 32]>,
+    },
+    SetStatus {
+        mic_muted: bool,
+        deafened: bool,
+    },
+    /// The server stops (or resumes) relaying these clients' voices to us.
+    MuteClients {
+        clients: Vec<ClientId>,
+        muted: bool,
+    },
+    SetData {
+        plugin: String,
+        value: String,
+    },
+    PluginMessage {
+        plugin: String,
+        target: Target,
+        data: Vec<u8>,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub enum Reject {
+    Version { server: u16 },
+    BadIdentity,
+    BadName,
+    WrongPassword,
+    Full,
+}
+
+impl std::fmt::Display for Reject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Reject::Version { server } => {
+                write!(f, "the server uses protocol {server}, this app uses {}", crate::PROTOCOL_VERSION)
+            }
+            Reject::BadIdentity => write!(f, "the server could not verify your identity"),
+            Reject::BadName => write!(f, "that name is empty or too long"),
+            Reject::WrongPassword => write!(f, "wrong server password"),
+            Reject::Full => write!(f, "the server is full"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub enum ServerMessage {
+    Rejected(Reject),
+    Welcome {
+        you: ClientId,
+        server_name: String,
+        channels: Vec<ChannelInfo>,
+        clients: Vec<ClientInfo>,
+    },
+    ClientJoined(ClientInfo),
+    ClientLeft {
+        client: ClientId,
+    },
+    ClientMoved {
+        client: ClientId,
+        channel: ChannelId,
+    },
+    ClientStatus {
+        client: ClientId,
+        mic_muted: bool,
+        deafened: bool,
+    },
+    ClientData {
+        client: ClientId,
+        plugin: String,
+        value: String,
+    },
+    PluginMessage {
+        from: ClientId,
+        plugin: String,
+        data: Vec<u8>,
+    },
+    /// A request was refused; the text is for the user.
+    Notice(String),
+}

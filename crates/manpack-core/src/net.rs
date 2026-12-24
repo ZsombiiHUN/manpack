@@ -1,0 +1,320 @@
+//! The connection to a server: login, reconnecting, and applying what the server says to the model.
+
+use crate::plugin::Task;
+use crate::shared::{AudioEvent, Client, Connection, Link, Shared};
+use manpack_proto::*;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+const CONNECT_TIME: Duration = Duration::from_secs(8);
+
+enum Failure {
+    /// Trying again later may help
+    Temporary(String),
+    Final(Connection),
+}
+
+fn temporary(e: impl std::fmt::Display) -> Failure {
+    Failure::Temporary(e.to_string())
+}
+
+/// Splits `host`, `host:port`, `[v6]` or `[v6]:port`.
+pub fn parse_address(text: &str) -> Option<(String, u16)> {
+    let text = text.trim();
+    if let Ok(address) = text.parse::<Ipv6Addr>() {
+        return Some((address.to_string(), DEFAULT_PORT));
+    }
+    let (host, port) = if let Some(rest) = text.strip_prefix('[') {
+        let (host, after) = rest.split_once(']')?;
+        (host, after.strip_prefix(':'))
+    } else {
+        match text.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (text, None),
+        }
+    };
+    let port = port.map_or(Some(DEFAULT_PORT), |p| p.parse().ok())?;
+    (!host.is_empty() && !host.contains(char::is_whitespace)).then(|| (host.to_lowercase(), port))
+}
+
+/// Stays connected to a server until it refuses us or the task is cancelled.
+pub async fn run(shared: Arc<Shared>, identity: Arc<Identity>, address: String, password: String) {
+    let mut was_online = false;
+    let mut wait = 1;
+    let mut lost = None;
+    loop {
+        shared.change_model(|m| {
+            m.connection = Connection::Connecting { address: address.clone(), lost: lost.clone() };
+        });
+        let (result, went_online) = session(&shared, &identity, &address, &password).await;
+        if went_online {
+            was_online = true;
+            wait = 1;
+            clear(&shared);
+        }
+        let reason = match result {
+            Failure::Final(connection) => {
+                shared.change_model(|m| m.connection = connection);
+                return;
+            }
+            Failure::Temporary(reason) => reason,
+        };
+        if !was_online {
+            shared.change_model(|m| m.connection = Connection::Failed(reason));
+            return;
+        }
+        shared.log(format!("{reason}. Reconnecting in {wait} s"));
+        shared.change_model(|m| {
+            m.connection = Connection::Connecting { address: address.clone(), lost: Some(reason.clone()) };
+        });
+        lost = Some(reason);
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        wait = (wait * 2).min(15);
+    }
+}
+
+/// Removes everything that belonged to a connection.
+pub fn clear(shared: &Shared) {
+    shared.set_link(None);
+    let was_online = shared.change_model(|m| {
+        let was_online = m.own_id != 0;
+        let connection = std::mem::take(&mut m.connection);
+        *m = Default::default();
+        if connection != Connection::Online {
+            m.connection = connection;
+        }
+        was_online
+    });
+    shared.forget_mutes();
+    let _ = shared.audio.send(AudioEvent::Reset);
+    if was_online {
+        let _ = shared.plugin_tasks.send(Task::Disconnected);
+    }
+}
+
+async fn dial(address: &str) -> Result<quinn::Connection, Failure> {
+    let (host, port) = parse_address(address)
+        .ok_or_else(|| Failure::Final(Connection::Failed(format!("{address:?} is not a valid address"))))?;
+    let targets: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+        .await
+        .map_err(|_| Failure::Temporary(format!("cannot find a server called {host}")))?
+        .collect();
+    // One socket for both IP versions, unless this PC has no IPv6
+    let mut endpoint = quinn::Endpoint::client((Ipv6Addr::UNSPECIFIED, 0).into())
+        .or_else(|_| quinn::Endpoint::client((Ipv4Addr::UNSPECIFIED, 0).into()))
+        .map_err(temporary)?;
+    endpoint.set_default_client_config(client_config().map_err(temporary)?);
+    let mut error = format!("cannot find a server called {host}");
+    for target in targets {
+        let attempt = match endpoint.connect(target, "manpack") {
+            Ok(connecting) => tokio::time::timeout(CONNECT_TIME, connecting).await,
+            Err(e) => {
+                error = e.to_string();
+                continue;
+            }
+        };
+        match attempt {
+            Ok(Ok(connection)) => return Ok(connection),
+            Ok(Err(e)) => error = describe(&e),
+            Err(_) => error = format!("no answer from {target}"),
+        }
+    }
+    Err(Failure::Temporary(error))
+}
+
+fn describe(e: &quinn::ConnectionError) -> String {
+    match e {
+        quinn::ConnectionError::TimedOut => "The server stopped answering".into(),
+        quinn::ConnectionError::ApplicationClosed(close) => {
+            format!("Disconnected: {}", String::from_utf8_lossy(&close.reason))
+        }
+        e => e.to_string(),
+    }
+}
+
+/// One connection from start to end. Also tells whether login worked.
+async fn session(shared: &Arc<Shared>, identity: &Identity, address: &str, password: &str) -> (Failure, bool) {
+    match login(shared, identity, address, password).await {
+        Err(failure) => (failure, false),
+        Ok((connection, recv)) => (online(shared, connection, recv).await, true),
+    }
+}
+
+async fn login(
+    shared: &Shared,
+    identity: &Identity,
+    address: &str,
+    password: &str,
+) -> Result<(quinn::Connection, quinn::RecvStream), Failure> {
+    let connection = dial(address).await?;
+    let fingerprint = peer_fingerprint(&connection).ok_or_else(|| temporary("the server has no certificate"))?;
+    let known = parse_address(address).map(|(host, port)| format!("{host}:{port}")).unwrap_or_default();
+    match shared.settings().known_servers.get(&known) {
+        Some(expected) if *expected != fingerprint => {
+            connection.close(0u32.into(), b"");
+            return Err(Failure::Final(Connection::Untrusted { address: known, fingerprint }));
+        }
+        Some(_) => {}
+        None => {
+            shared.log(format!("First visit to {known}, fingerprint {fingerprint}"));
+            shared.change_settings(|s| {
+                s.known_servers.insert(known, fingerprint.clone());
+            });
+        }
+    }
+    let binding = session_binding(&connection).ok_or_else(|| temporary("secure login failed"))?;
+    let (mut send, mut recv) = connection.open_bi().await.map_err(|e| temporary(describe(&e)))?;
+    let hello = identity.hello(&shared.settings().name, password, &binding);
+    manpack_proto::send(&mut send, &ClientMessage::Version(PROTOCOL_VERSION)).await.map_err(temporary)?;
+    manpack_proto::send(&mut send, &ClientMessage::Hello(hello)).await.map_err(temporary)?;
+    let answer = tokio::time::timeout(CONNECT_TIME, manpack_proto::recv(&mut recv, MAX_SERVER_MESSAGE))
+        .await
+        .map_err(|_| temporary("the server did not answer the login"))?
+        .map_err(temporary)?;
+    match answer {
+        ServerMessage::Welcome { you, server_name, channels, clients } => {
+            let (sender, mut queue) = mpsc::unbounded_channel();
+            // Queue our state before anyone else can send, so that it comes first
+            let link = Link { sender, connection: connection.clone(), binding };
+            shared.set_link(Some(link));
+            shared.send_status();
+            for (plugin, value) in shared.published_data() {
+                shared.send(ClientMessage::SetData { plugin, value });
+            }
+            shared.log(format!("Connected to {server_name}"));
+            shared.change_model(|m| {
+                m.connection = Connection::Online;
+                m.own_id = you;
+                m.server_name = server_name;
+                m.server_uid = fingerprint;
+                m.channels = channels;
+                m.clients = clients.into_iter().map(|info| (info.id, Client { info, talking: false })).collect();
+            });
+            let _ = shared.audio.send(AudioEvent::Reset);
+            let _ = shared.plugin_tasks.send(Task::Connected(you));
+            tokio::spawn(async move {
+                while let Some(message) = queue.recv().await {
+                    if manpack_proto::send(&mut send, &message).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            Ok((connection, recv))
+        }
+        ServerMessage::Rejected(reason) => Err(Failure::Final(Connection::Failed(reason.to_string()))),
+        _ => Err(temporary("the server sent an unexpected answer")),
+    }
+}
+
+async fn online(shared: &Arc<Shared>, connection: quinn::Connection, mut recv: quinn::RecvStream) -> Failure {
+    let control = async {
+        loop {
+            match manpack_proto::recv(&mut recv, MAX_SERVER_MESSAGE).await {
+                Ok(message) => apply(shared, message),
+                Err(e) => break e.to_string(),
+            }
+        }
+    };
+    let voice = async {
+        loop {
+            match connection.read_datagram().await {
+                Ok(datagram) => {
+                    if let Some(voice) = RelayedVoice::decode(&datagram) {
+                        let _ = shared.audio.send(AudioEvent::Voice(voice));
+                    }
+                }
+                Err(e) => break describe(&e),
+            }
+        }
+    };
+    let reason = tokio::select! {
+        reason = control => reason,
+        reason = voice => reason,
+    };
+    match connection.close_reason() {
+        Some(quinn::ConnectionError::ApplicationClosed(close)) => {
+            let text = format!("Disconnected: {}", String::from_utf8_lossy(&close.reason));
+            // Coming back would throw out the other session in turn, for ever
+            if close.error_code == CLOSE_REPLACED.into() {
+                Failure::Final(Connection::Failed(text))
+            } else {
+                Failure::Temporary(text)
+            }
+        }
+        Some(e) => Failure::Temporary(describe(&e)),
+        None => {
+            connection.close(0u32.into(), b"");
+            Failure::Temporary(reason)
+        }
+    }
+}
+
+fn apply(shared: &Shared, message: ServerMessage) {
+    let task = match message {
+        ServerMessage::Rejected(_) | ServerMessage::Welcome { .. } => None,
+        ServerMessage::ClientJoined(info) => {
+            let id = info.id;
+            shared.change_model(|m| m.clients.insert(id, Client { info, talking: false }));
+            Some(Task::Joined(id))
+        }
+        ServerMessage::ClientLeft { client } => {
+            shared.forget_client(client);
+            let _ = shared.audio.send(AudioEvent::Left(client));
+            shared.change_model(|m| m.clients.remove(&client)).map(|_| Task::Left(client))
+        }
+        ServerMessage::ClientMoved { client, channel } => {
+            let from = shared
+                .change_model(|m| m.clients.get_mut(&client).map(|c| std::mem::replace(&mut c.info.channel, channel)));
+            from.map(|from| Task::Moved(client, from, channel))
+        }
+        ServerMessage::ClientStatus { client, mic_muted, deafened } => {
+            shared.change_model(|m| {
+                if let Some(c) = m.clients.get_mut(&client) {
+                    c.info.mic_muted = mic_muted;
+                    c.info.deafened = deafened;
+                }
+            });
+            None
+        }
+        ServerMessage::ClientData { client, plugin, value } => {
+            shared.change_model(|m| {
+                if let Some(c) = m.clients.get_mut(&client) {
+                    if value.is_empty() {
+                        c.info.data.remove(&plugin);
+                    } else {
+                        c.info.data.insert(plugin.clone(), value);
+                    }
+                }
+            });
+            Some(Task::Data(client, plugin))
+        }
+        ServerMessage::PluginMessage { from, plugin, data } => Some(Task::Message(from, plugin, data)),
+        ServerMessage::Notice(text) => {
+            shared.log(text);
+            None
+        }
+    };
+    if let Some(task) = task {
+        let _ = shared.plugin_tasks.send(task);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses() {
+        let ok = |t: &str, h: &str, p| assert_eq!(parse_address(t), Some((h.to_owned(), p)), "{t}");
+        ok("Example.com", "example.com", DEFAULT_PORT);
+        ok(" 10.0.0.1:99 ", "10.0.0.1", 99);
+        ok("::1", "::1", DEFAULT_PORT);
+        ok("[::1]:5", "::1", 5);
+        ok("[::1]", "::1", DEFAULT_PORT);
+        for bad in ["", ":5", "a:b", "a:70000", "a b", "[::1"] {
+            assert_eq!(parse_address(bad), None, "{bad}");
+        }
+    }
+}

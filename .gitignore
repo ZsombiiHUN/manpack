@@ -1,0 +1,7 @@
+/target
+/env.sh
+
+# Made by running the server or app here; the keys are secret
+*.der
+*.key
+/manpack-server.toml

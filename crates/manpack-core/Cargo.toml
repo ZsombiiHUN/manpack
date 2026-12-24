@@ -1,0 +1,29 @@
+[package]
+name = "manpack-core"
+description = "The Manpack client without its window: network, audio and plugins"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bytes.workspace = true
+cpal = "0.18"
+libloading = "0.9"
+manpack-plugin-api.workspace = true
+manpack-proto.workspace = true
+nnnoiseless = { version = "0.5", default-features = false }
+opus = "0.4"
+quinn.workspace = true
+rtrb = "0.4"
+rubato = "5"
+serde.workspace = true
+tokio.workspace = true
+toml.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse"] }
+
+[dev-dependencies]
+manpack-plugin-api.workspace = true
+cc = "1"
+manpack-server = { path = "../manpack-server" }

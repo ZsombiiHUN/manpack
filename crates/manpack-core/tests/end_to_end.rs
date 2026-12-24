@@ -1,0 +1,549 @@
+//! Real server, real connections, real codec; only the audio devices are simulated.
+
+use manpack_core::proto::{FRAME, generate_certificate};
+use manpack_core::settings::{MicMode, Profile, Settings};
+use manpack_core::{Connection, Manpack};
+use manpack_server::{Channel, Config, Server};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+static NEXT: AtomicU32 = AtomicU32::new(0);
+
+struct TempFolder(PathBuf);
+
+impl TempFolder {
+    fn new() -> Self {
+        let n = NEXT.fetch_add(1, Relaxed);
+        let path = std::env::temp_dir().join(format!("manpack-test-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct TestServer {
+    runtime: tokio::runtime::Runtime,
+    server: Option<Server>,
+    address: SocketAddr,
+}
+
+fn config() -> Config {
+    Config { listen: "127.0.0.1:0".parse().unwrap(), ..Config::default() }
+}
+
+impl TestServer {
+    fn start(config: Config, certificate: (Vec<u8>, Vec<u8>)) -> Self {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = runtime.block_on(async { Server::start(config, certificate.0, certificate.1) }).unwrap();
+        Self { address: server.address(), server: Some(server), runtime }
+    }
+
+    fn new() -> Self {
+        Self::start(config(), generate_certificate().unwrap())
+    }
+
+    fn stop(mut self) {
+        self.runtime.block_on(self.server.take().unwrap().stop());
+    }
+}
+
+/// A client whose microphone hears a 440 Hz tone while `tone` is set.
+struct Peer {
+    manpack: Manpack,
+    tone: Arc<AtomicBool>,
+    /// When the tone last started, and every rendered block with its time: left, right
+    heard: Arc<Mutex<Vec<(Instant, f32, f32)>>>,
+    stats: Arc<Mutex<String>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    folder: TempFolder,
+}
+
+impl Peer {
+    fn new(name: &str) -> Self {
+        let folder = TempFolder::new();
+        let profile = Profile::open(&folder.0).unwrap();
+        let settings = Settings {
+            name: name.into(),
+            mic_mode: MicMode::AlwaysOn,
+            noise_suppression: false,
+            auto_gain: false,
+            ..Settings::default()
+        };
+        profile.save_settings(&settings).unwrap();
+        let (manpack, mut engine) = Manpack::without_devices(profile).unwrap();
+        let (tone, stop) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let stats = Arc::new(Mutex::new(String::new()));
+        let thread = std::thread::spawn({
+            let (tone, stop, heard, stats) = (tone.clone(), stop.clone(), heard.clone(), stats.clone());
+            move || {
+                let start = Instant::now();
+                let mut sample = 0u32;
+                for tick in 0.. {
+                    if stop.load(Relaxed) {
+                        break;
+                    }
+                    let on = tone.load(Relaxed) as u8 as f32;
+                    let mut block: [f32; FRAME] = std::array::from_fn(|i| {
+                        let t = (sample + i as u32) as f32 / 48_000.0;
+                        on * 0.3 * (2.0 * std::f32::consts::PI * 440.0 * t).sin()
+                    });
+                    sample = (sample + FRAME as u32) % 48_000;
+                    engine.capture(&mut block);
+                    let now = start.elapsed().as_secs_f64() * 1000.0;
+                    engine.receive(now);
+                    let out = engine.render(now, 2, 3);
+                    let side =
+                        |s: usize| (out.iter().skip(s).step_by(2).map(|x| x * x).sum::<f32>() / FRAME as f32).sqrt();
+                    heard.lock().unwrap().push((Instant::now(), side(0), side(1)));
+                    *stats.lock().unwrap() = format!("{:?}", engine.stats());
+                    let due = start + Duration::from_millis(10 * (tick + 1));
+                    std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                }
+            }
+        });
+        Self { manpack, tone, heard, stats, stop, thread: Some(thread), folder }
+    }
+
+    fn connect(&self, address: SocketAddr) {
+        self.manpack.connect(&address.to_string(), "");
+        self.wait_online();
+    }
+
+    fn connection(&self) -> Connection {
+        self.manpack.shared.with_model(|m| m.connection.clone())
+    }
+
+    fn wait_online(&self) {
+        wait(&format!("being online ({:?})", self.connection()), || self.connection() == Connection::Online);
+    }
+
+    fn sees(&self) -> usize {
+        self.manpack.shared.with_model(|m| m.clients.len())
+    }
+
+    /// Level of the left and right channel over the next `ms`
+    fn listen(&self, ms: u64) -> (f32, f32) {
+        self.heard.lock().unwrap().clear();
+        std::thread::sleep(Duration::from_millis(ms));
+        let heard = self.heard.lock().unwrap();
+        let mean = |pick: fn(&(Instant, f32, f32)) -> f32| heard.iter().map(pick).sum::<f32>() / heard.len() as f32;
+        (mean(|h| h.1), mean(|h| h.2))
+    }
+
+    fn log(&self) -> String {
+        self.manpack.shared.log_lines().join("\n")
+    }
+}
+
+impl Drop for Peer {
+    fn drop(&mut self) {
+        self.manpack.disconnect();
+        self.stop.store(true, Relaxed);
+        let _ = self.thread.take().unwrap().join();
+        let _ = &self.folder;
+    }
+}
+
+fn wait(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(20), "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+const TONE: f32 = 0.3 * std::f32::consts::FRAC_1_SQRT_2;
+
+fn is_tone(level: f32) -> bool {
+    (TONE * 0.8..TONE * 1.2).contains(&level)
+}
+
+#[test]
+fn talking_channels_volume_and_deafening() {
+    let config = Config {
+        channels: vec![
+            Channel { name: "A".into(), password: String::new(), bitrate: 48_000 },
+            Channel { name: "B".into(), password: "secret".into(), bitrate: 24_000 },
+        ],
+        ..config()
+    };
+    let server = TestServer::start(config, generate_certificate().unwrap());
+    let (a, b) = (Peer::new("Ann"), Peer::new("Ann"));
+    a.connect(server.address);
+    b.connect(server.address);
+    wait("both to see each other", || a.sees() == 2 && b.sees() == 2);
+    let b_id = b.manpack.shared.with_model(|m| m.own_id);
+    let (name, uid) =
+        a.manpack.shared.with_model(|m| (m.clients[&b_id].info.name.clone(), m.clients[&b_id].info.uid.clone()));
+    assert_eq!((name.as_str(), uid), ("Ann (2)", b.manpack.uid()));
+
+    a.tone.store(true, Relaxed);
+    std::thread::sleep(Duration::from_millis(400));
+    let (left, right) = b.listen(500);
+    assert!(is_tone(left) && is_tone(right), "{left} {right}");
+    assert!(a.listen(200).0 < 0.001, "one must not hear oneself");
+
+    // Per-user volume
+    b.manpack.shared.change_settings(|s| {
+        s.volumes.insert(a.manpack.uid(), -20.0);
+    });
+    let quiet = b.listen(300).0;
+    assert!((TONE * 0.07..TONE * 0.13).contains(&quiet), "{quiet}");
+    b.manpack.shared.change_settings(|s| s.volumes.clear());
+
+    // Deafened: silence, and others can see it
+    b.manpack.set_deafened(true);
+    wait("the deafened mark", || a.manpack.shared.with_model(|m| m.clients[&b_id].info.deafened));
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(b.listen(200).0, 0.0);
+    b.manpack.set_deafened(false);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(is_tone(b.listen(200).0));
+
+    // Another channel, behind a password
+    b.manpack.join_channel(2, "wrong");
+    wait("the refusal", || b.log().contains("Wrong channel password"));
+    b.manpack.join_channel(2, "secret");
+    wait("the move", || a.manpack.shared.with_model(|m| m.clients[&b_id].info.channel == 2));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(b.listen(200).0 < 0.001);
+    a.manpack.join_channel(2, "secret");
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(is_tone(b.listen(300).0));
+
+    // Microphone mute, and the talking mark
+    let a_id = a.manpack.shared.with_model(|m| m.own_id);
+    let talking = |p: &Peer| p.manpack.shared.with_model(|m| m.clients[&a_id].talking);
+    assert!(talking(&a) && talking(&b));
+    a.manpack.set_mic_muted(true);
+    wait("silence", || !talking(&a) && !talking(&b));
+}
+
+#[test]
+fn delay_through_the_whole_chain_is_small() {
+    let server = TestServer::new();
+    let (a, b) = (Peer::new("a"), Peer::new("b"));
+    a.connect(server.address);
+    b.connect(server.address);
+    wait("both to see each other", || a.sees() == 2 && b.sees() == 2);
+    std::thread::sleep(Duration::from_millis(500));
+    let mut delays = Vec::new();
+    for _ in 0..8 {
+        b.heard.lock().unwrap().clear();
+        let start = Instant::now();
+        a.tone.store(true, Relaxed);
+        std::thread::sleep(Duration::from_millis(250));
+        a.tone.store(false, Relaxed);
+        let first = b.heard.lock().unwrap().iter().find(|h| h.1 > TONE / 2.0).expect("a tone").0;
+        delays.push((first - start).as_secs_f64() * 1000.0);
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    delays.sort_by(f64::total_cmp);
+    println!("microphone block to speaker block, without devices: {delays:.0?} ms");
+    assert!(delays[4] < 60.0, "{delays:?}");
+}
+
+#[test]
+fn passwords_identity_and_certificates() {
+    let certificate = generate_certificate().unwrap();
+    let server = TestServer::start(Config { password: "pw".into(), max_clients: 2, ..config() }, certificate.clone());
+    let a = Peer::new("a");
+    let address = server.address.to_string();
+    let failed = |p: &Peer| matches!(p.connection(), Connection::Failed(_));
+    for wrong in ["", "PW"] {
+        a.manpack.connect(&address, wrong);
+        wait("the refusal", || failed(&a));
+        assert_eq!(a.connection(), Connection::Failed("wrong server password".into()));
+    }
+    a.manpack.connect(&address, "pw");
+    a.wait_online();
+
+    // The same key from elsewhere takes over, and the first one must not fight back
+    let twin = Peer::new("twin");
+    twin.manpack.disconnect();
+    std::fs::copy(a.folder.0.join("identity.key"), twin.folder.0.join("identity.key")).unwrap();
+    let twin_profile = Profile::open(&twin.folder.0).unwrap();
+    let (second, _engine) = Manpack::without_devices(twin_profile).unwrap();
+    assert_eq!(second.uid(), a.manpack.uid());
+    second.connect(&address, "pw");
+    wait("being replaced", || failed(&a));
+    assert!(format!("{:?}", a.connection()).contains("connected from elsewhere"));
+    assert_eq!(second.shared.with_model(|m| m.clients.len()), 1);
+
+    // Full
+    let (b, c) = (Peer::new("b"), Peer::new("c"));
+    b.manpack.connect(&address, "pw");
+    b.wait_online();
+    c.manpack.connect(&address, "pw");
+    wait("the refusal", || failed(&c));
+    assert_eq!(c.connection(), Connection::Failed("the server is full".into()));
+
+    // The same address with another certificate
+    second.disconnect();
+    b.manpack.disconnect();
+    let port = server.address;
+    server.stop();
+    let server = TestServer::start(Config { listen: port, ..config() }, generate_certificate().unwrap());
+    b.manpack.connect(&address, "");
+    wait("the warning", || matches!(b.connection(), Connection::Untrusted { .. }));
+    let Connection::Untrusted { address: known, fingerprint } = b.connection() else { unreachable!() };
+    assert_eq!(fingerprint, server.server.as_ref().unwrap().fingerprint());
+    b.manpack.trust(&known, &fingerprint);
+    b.manpack.connect(&address, "");
+    b.wait_online();
+}
+
+#[test]
+fn reconnects_after_a_server_restart() {
+    let certificate = generate_certificate().unwrap();
+    let server = TestServer::start(config(), certificate.clone());
+    let (a, b) = (Peer::new("a"), Peer::new("b"));
+    a.connect(server.address);
+    b.connect(server.address);
+    let address = server.address;
+    server.stop();
+    wait("noticing it", || matches!(a.connection(), Connection::Connecting { lost: Some(_), .. }));
+    assert_eq!(a.sees(), 0);
+    std::thread::sleep(Duration::from_millis(500));
+    let _server = TestServer::start(Config { listen: address, ..config() }, certificate);
+    a.wait_online();
+    b.wait_online();
+    wait("both to be back", || a.sees() == 2 && b.sees() == 2);
+    a.tone.store(true, Relaxed);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(is_tone(b.listen(300).0));
+}
+
+/// Forwards UDP between one client and the server, losing and delaying packets.
+fn bad_network(server: SocketAddr, loss: f64, jitter_ms: f64, stop: Arc<AtomicBool>) -> SocketAddr {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let front = runtime.block_on(tokio::net::UdpSocket::bind("127.0.0.1:0")).unwrap();
+    let address = front.local_addr().unwrap();
+    std::thread::spawn(move || {
+        runtime.block_on(async move {
+            let (front, back) = (Arc::new(front), Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap()));
+            back.connect(server).await.unwrap();
+            let client: Arc<Mutex<Option<SocketAddr>>> = Arc::default();
+            let seed = Arc::new(Mutex::new(0x1234_5678_9ABC_DEFFu64));
+            let random = move || {
+                let mut s = seed.lock().unwrap();
+                *s ^= *s << 13;
+                *s ^= *s >> 7;
+                *s ^= *s << 17;
+                (*s >> 11) as f64 / (1u64 << 53) as f64
+            };
+            let up = {
+                let (front, back, client, random) = (front.clone(), back.clone(), client.clone(), random.clone());
+                async move {
+                    let mut buffer = [0; 2048];
+                    loop {
+                        let Ok((n, from)) = front.recv_from(&mut buffer).await else { continue };
+                        *client.lock().unwrap() = Some(from);
+                        if random() >= loss {
+                            let (data, back, wait) = (buffer[..n].to_vec(), back.clone(), random() * jitter_ms);
+                            tokio::spawn(async move {
+                                tokio::time::sleep(Duration::from_secs_f64(wait / 1000.0)).await;
+                                let _ = back.send(&data).await;
+                            });
+                        }
+                    }
+                }
+            };
+            let down = async move {
+                let mut buffer = [0; 2048];
+                loop {
+                    let Ok(n) = back.recv(&mut buffer).await else { continue };
+                    let to = *client.lock().unwrap();
+                    if let Some(to) = to
+                        && random() >= loss
+                    {
+                        let (data, front, wait) = (buffer[..n].to_vec(), front.clone(), random() * jitter_ms);
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_secs_f64(wait / 1000.0)).await;
+                            let _ = front.send_to(&data, to).await;
+                        });
+                    }
+                }
+            };
+            let stopped = async {
+                while !stop.load(Relaxed) {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            };
+            tokio::select! { () = up => {}, () = down => {}, () = stopped => {} }
+        });
+    });
+    address
+}
+
+/// `to_listener`: on the way from the server instead of the way to it.
+fn loss_and_jitter(to_listener: bool) {
+    let server = TestServer::new();
+    let (a, b) = (Peer::new("a"), Peer::new("b"));
+    let stop = Arc::new(AtomicBool::new(false));
+    // Loses 5 % and delays by up to 30 ms
+    let bad = bad_network(server.address, 0.05, 30.0, stop.clone());
+    a.connect(if to_listener { server.address } else { bad });
+    b.connect(if to_listener { bad } else { server.address });
+    wait("both to see each other", || a.sees() == 2 && b.sees() == 2);
+    a.tone.store(true, Relaxed);
+    // Time for the server to notice the loss
+    std::thread::sleep(Duration::from_secs(2));
+    b.heard.lock().unwrap().clear();
+    std::thread::sleep(Duration::from_secs(8));
+    let heard = b.heard.lock().unwrap();
+    let good = heard.iter().filter(|h| (TONE * 0.7..TONE * 1.4).contains(&h.1)).count();
+    let share = good as f64 / heard.len() as f64;
+    println!("{:.1} % of {} blocks at the right level", share * 100.0, heard.len());
+    println!("client, delay in ms, counts: {}", b.stats.lock().unwrap());
+
+    assert!(share > 0.95, "{share}");
+    stop.store(true, Relaxed);
+}
+
+#[test]
+fn loss_and_jitter_at_the_talker() {
+    loss_and_jitter(false);
+}
+
+#[test]
+fn loss_and_jitter_at_the_listener() {
+    loss_and_jitter(true);
+}
+
+#[test]
+fn plugin_written_in_c() {
+    let build = TempFolder::new();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let target = "x86_64-pc-windows-msvc";
+    let compile = |source: PathBuf, name: &str| {
+        let mut command =
+            cc::Build::new().target(target).host(target).opt_level(1).cargo_metadata(false).get_compiler().to_command();
+        let output = command
+            .current_dir(&build.0)
+            .args(["/LD", "/W4", "/WX", "/I"])
+            .arg(root.join("../manpack-plugin-api/include"))
+            .arg(source)
+            .arg(format!("/Fe:{name}"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+        build.0.join(name)
+    };
+    let probe = compile(root.join("tests/plugin/probe.c"), "probe.dll");
+    let tone = compile(root.join("../../examples/tone-plugin/tone_plugin.c"), "tone.dll");
+
+    let server = TestServer::new();
+    let (a, b) = (Peer::new("Ann"), Peer::new("Bob"));
+    // Different files, so that Windows keeps two separate copies in this process
+    for (peer, name) in [(&a, "probe-a.dll"), (&b, "probe-b.dll")] {
+        let path = peer.manpack.shared.profile.plugins().join(name);
+        std::fs::copy(&probe, &path).unwrap();
+        assert_eq!(peer.manpack.plugin_files(), std::slice::from_ref(&path));
+        peer.manpack.load_plugin(&path);
+        wait("the plugin", || peer.manpack.loaded_plugins().len() == 1);
+    }
+    let sizes = format!(
+        "[probe] sizes {} {}\n",
+        size_of::<manpack_plugin_api::ManpackHost>(),
+        size_of::<manpack_plugin_api::ManpackPlugin>()
+    );
+    assert!(a.log().contains(&sizes), "{}", a.log());
+    assert!(a.log().contains("[probe] folder 1 "));
+    a.connect(server.address);
+    b.connect(server.address);
+    a.tone.store(true, Relaxed);
+    let saw = |p: &Peer, text: &str| {
+        let what = format!("{text:?} in:\n{}", p.log());
+        wait(&what, || p.log().contains(text));
+    };
+    saw(
+        &a,
+        "connected own=1 name=Ann tiny=Ann uid=64 server=Manpack server clients=1 channels=2 first=Lobby bitrate=48000 in=1 missing=-1",
+    );
+    saw(&a, "[probe] joined");
+    for p in [&a, &b] {
+        saw(p, "[probe] mic 480 1");
+        saw(p, "[probe] voice 480 2");
+        saw(p, "[probe] mix 480 2 3");
+        saw(p, "[probe] talking own=1 1");
+        saw(p, "[probe] talking own=0 1");
+    }
+    saw(&a, "data hello from probe");
+    saw(&b, "message ping own=0");
+    saw(&a, "message pong! own=0");
+    saw(&a, "sound 1");
+    // The probe silences the right channel
+    let (left, right) = b.listen(400);
+    assert!(is_tone(left) && right < 0.001, "{left} {right}");
+
+    b.manpack.join_channel(2, "");
+    saw(&a, "[probe] moved own=0 1>2");
+    saw(&b, "[probe] moved own=1 1>2");
+    b.manpack.disconnect();
+    saw(&a, "[probe] left");
+    saw(&b, "[probe] disconnected");
+    let path = a.manpack.loaded_plugins()[0].path.clone();
+    a.manpack.unload_plugin(&path);
+    saw(&a, "[probe] shutdown");
+    wait("the plugin to go", || a.manpack.loaded_plugins().is_empty());
+    std::fs::remove_file(&path).expect("the file is free again");
+
+    // The example compiles and loads, and nonsense is refused
+    a.manpack.load_plugin(&tone);
+    saw(&a, "tone plugin ready");
+    let broken = build.0.join("broken.dll");
+    std::fs::write(&broken, "not a DLL").unwrap();
+    a.manpack.load_plugin(&broken);
+    saw(&a, "Could not load");
+    a.manpack.unload_plugin(&tone);
+    wait("the example to go", || a.manpack.loaded_plugins().is_empty());
+}
+
+/// What radio mods lean on most: muting voices, and working the microphone.
+#[test]
+fn muting_and_microphone_control() {
+    let server = TestServer::new();
+    let (a, b) = (Peer::new("a"), Peer::new("b"));
+    a.connect(server.address);
+    b.connect(server.address);
+    wait("both to see each other", || a.sees() == 2 && b.sees() == 2);
+    a.tone.store(true, Relaxed);
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(is_tone(b.listen(200).0));
+    let a_id = a.manpack.shared.with_model(|m| m.own_id);
+    b.manpack.shared.set_muted("one", &[a_id], true);
+    b.manpack.shared.set_muted("two", &[a_id], true);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(b.listen(200).0, 0.0);
+    // Both plugins must agree to hear a voice
+    b.manpack.shared.set_muted("one", &[a_id], false);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(b.listen(200).0, 0.0);
+    b.manpack.shared.drop_wishes("two");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(is_tone(b.listen(200).0));
+
+    let sending = || a.manpack.shared.controls.transmitting.load(Relaxed);
+    a.manpack.shared.with_wishes("one", |w| w.mic_blocked = true);
+    wait("the block", || !sending());
+    a.manpack.shared.with_wishes("one", |w| w.mic_blocked = false);
+    a.manpack.shared.change_settings(|s| s.mic_mode = MicMode::PushToTalk);
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!sending());
+    a.manpack.shared.with_wishes("one", |w| w.mic_open = true);
+    wait("the open microphone", sending);
+    // The user's own mute wins over a plugin
+    a.manpack.set_mic_muted(true);
+    wait("the mute", || !sending());
+}
