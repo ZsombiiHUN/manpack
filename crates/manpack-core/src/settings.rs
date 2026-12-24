@@ -20,11 +20,24 @@ pub struct Bookmark {
     pub password: String,
 }
 
+/// How many servers the join page remembers
+const MAX_RECENT: usize = 8;
+
+/// A server we have been on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecentServer {
+    pub name: String,
+    #[serde(flatten)]
+    pub server: Bookmark,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub name: String,
     pub last_server: Bookmark,
+    /// Newest first
+    pub recent_servers: Vec<RecentServer>,
     /// cpal device ID; None follows the Windows default
     pub input_device: Option<String>,
     pub output_device: Option<String>,
@@ -49,6 +62,7 @@ impl Default for Settings {
         Self {
             name: String::new(),
             last_server: Bookmark { address: String::new(), password: String::new() },
+            recent_servers: Vec::new(),
             input_device: None,
             output_device: None,
             mic_mode: MicMode::PushToTalk,
@@ -62,6 +76,16 @@ impl Default for Settings {
             volumes: BTreeMap::new(),
             known_servers: BTreeMap::new(),
         }
+    }
+}
+
+impl Settings {
+    /// Puts the server we just joined at the top of the list.
+    pub fn remember_server(&mut self, name: &str) {
+        let server = self.last_server.clone();
+        self.recent_servers.retain(|r| r.server.address != server.address);
+        self.recent_servers.insert(0, RecentServer { name: name.to_owned(), server });
+        self.recent_servers.truncate(MAX_RECENT);
     }
 }
 
@@ -134,4 +158,24 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let temporary = path.with_extension("tmp");
     std::fs::write(&temporary, bytes)?;
     std::fs::rename(temporary, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_servers_are_newest_first_without_repeats_and_survive_saving() {
+        let mut s = Settings::default();
+        for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 5] {
+            s.last_server = Bookmark { address: format!("host{n}"), password: format!("secret{n}") };
+            s.remember_server(&format!("Unit {n}"));
+        }
+        let names: Vec<_> = s.recent_servers.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["Unit 5", "Unit 9", "Unit 8", "Unit 7", "Unit 6", "Unit 4", "Unit 3", "Unit 2"]);
+        let text = toml::to_string_pretty(&s).unwrap();
+        assert_eq!(toml::from_str::<Settings>(&text).unwrap(), s);
+        // Settings written before the list existed
+        assert!(toml::from_str::<Settings>("name = 'Old'").unwrap().recent_servers.is_empty());
+    }
 }

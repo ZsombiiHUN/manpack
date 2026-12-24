@@ -1,8 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
-mod settings_window;
+mod settings_page;
 mod theme;
+mod widgets;
 
 use eframe::egui;
 use manpack_core::Manpack;
@@ -30,8 +31,9 @@ fn run() -> Result<(), manpack_core::Error> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Manpack")
-            .with_inner_size([460.0, 640.0])
-            .with_min_inner_size([380.0, 420.0]),
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))?)
+            .with_inner_size([460.0, 700.0])
+            .with_min_inner_size([360.0, 440.0]),
         ..Default::default()
     };
     eframe::run_native("Manpack", options, Box::new(|cc| Ok(Box::new(app::App::new(cc, manpack, connect_to)))))
