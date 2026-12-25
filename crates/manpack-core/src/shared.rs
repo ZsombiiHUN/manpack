@@ -236,7 +236,8 @@ pub struct Shared {
     whispered: Mutex<Option<ClientId>>,
     /// Somebody may have become a listener of our whispers, or no longer be one
     pub whispers_changed: Notify,
-    log: Mutex<VecDeque<String>>,
+    /// The newest lines, and how many older ones are gone
+    log: Mutex<(VecDeque<String>, usize)>,
     notice: Mutex<Option<(Instant, String)>>,
     pub audio: mpsc::Sender<AudioEvent>,
     pub plugin_tasks: mpsc::Sender<Task>,
@@ -310,10 +311,11 @@ impl Shared {
     /// Adds a line to the log in the window.
     pub fn log(&self, line: impl Into<String>) {
         let mut log = lock(&self.log);
-        if log.len() >= 500 {
-            log.pop_front();
+        if log.0.len() >= 500 {
+            log.0.pop_front();
+            log.1 += 1;
         }
-        log.push_back(line.into());
+        log.0.push_back(line.into());
         drop(log);
         self.repaint();
     }
@@ -331,7 +333,13 @@ impl Shared {
     }
 
     pub fn log_lines(&self) -> Vec<String> {
-        lock(&self.log).iter().cloned().collect()
+        lock(&self.log).0.iter().cloned().collect()
+    }
+
+    /// The lines after the first `seen` ever logged, as far as they are still kept, and how many there were by now
+    pub fn log_since(&self, seen: usize) -> (Vec<String>, usize) {
+        let log = lock(&self.log);
+        (log.0.iter().skip(seen.saturating_sub(log.1)).cloned().collect(), log.1 + log.0.len())
     }
 
     /// Never call out of this module's functions, or into a plugin, from inside `read`.

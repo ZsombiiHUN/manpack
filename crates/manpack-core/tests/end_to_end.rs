@@ -384,6 +384,26 @@ fn reconnects_after_a_server_restart() {
     assert!(is_tone(b.listen(300).0));
 }
 
+/// The log keeps only the newest lines; whoever follows it still sees every line once.
+#[test]
+fn a_long_log_can_be_followed() {
+    let peer = Peer::new("a");
+    let shared = &peer.manpack.shared;
+    let (_, mut seen) = shared.log_since(0);
+    let mut followed = Vec::new();
+    for n in 0..1200 {
+        shared.log(format!("line {n}"));
+        if n % 100 == 99 {
+            let (lines, by_now) = shared.log_since(seen);
+            followed.extend(lines);
+            seen = by_now;
+        }
+    }
+    followed.retain(|l| l.starts_with("line "));
+    assert_eq!(followed, (0..1200).map(|n| format!("line {n}")).collect::<Vec<_>>());
+    assert_eq!(shared.log_since(0).0.len(), shared.log_lines().len(), "no more than what is kept");
+}
+
 /// Forwards UDP between one client and the server, losing and delaying packets.
 fn bad_network(server: SocketAddr, loss: f64, jitter_ms: f64, stop: Arc<AtomicBool>) -> SocketAddr {
     let runtime = tokio::runtime::Runtime::new().unwrap();
