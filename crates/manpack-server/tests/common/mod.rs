@@ -10,7 +10,10 @@ pub const ATTACKER: &str = "127.0.0.1:0";
 pub const HONEST: &str = "127.0.0.2:0";
 
 pub fn start(change: impl FnOnce(&mut Config)) -> Server {
-    let mut config = Config { listen: "0.0.0.0:0".parse().unwrap(), ..Config::default() };
+    // On a Mac, a server on all addresses answers from the one closest to the client, not from the one it was asked at.
+    // Here these differ, because all of them are on one computer.
+    let listen = if cfg!(target_os = "macos") { "127.0.0.1:0" } else { "0.0.0.0:0" };
+    let mut config = Config { listen: listen.parse().unwrap(), ..Config::default() };
     change(&mut config);
     let (cert, key) = generate_certificate().unwrap();
     Server::start(&config, cert, key).unwrap()

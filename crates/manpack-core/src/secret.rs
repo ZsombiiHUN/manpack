@@ -1,4 +1,5 @@
-//! Keeps passwords in the settings file unreadable to anybody but this Windows user on this PC.
+//! Keeps passwords in the settings file unreadable to anybody but this Windows user on this PC. Elsewhere only the
+//! file's rights protect them, as is usual there for keys.
 
 use manpack_proto::{hex, unhex};
 use serde::{Deserialize, Deserializer, Serializer};
@@ -76,11 +77,13 @@ fn dpapi(data: &[u8], protect: bool) -> Option<Vec<u8>> {
 
 /// Elsewhere the file's permissions must do.
 #[cfg(not(windows))]
+#[expect(clippy::unnecessary_wraps, reason = "it may fail on Windows")]
 fn protect(data: &[u8]) -> Option<Vec<u8>> {
     Some(data.to_vec())
 }
 
 #[cfg(not(windows))]
+#[expect(clippy::unnecessary_wraps, reason = "it may fail on Windows")]
 fn unprotect(data: &[u8]) -> Option<Vec<u8>> {
     Some(data.to_vec())
 }

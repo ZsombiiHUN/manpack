@@ -94,7 +94,7 @@ impl Server {
     pub fn start(config: &Config, cert: Vec<u8>, key: Vec<u8>) -> Result<Self, Error> {
         config.check()?;
         let fingerprint = fingerprint(&cert);
-        let endpoint = quinn::Endpoint::server(server_config(cert, key)?, config.listen)
+        let endpoint = server_endpoint(server_config(cert, key)?, config.listen)
             .map_err(|e| format!("cannot listen on UDP {}: {e}", config.listen))?;
         let address = endpoint.local_addr()?;
         let passwords = password_keys(config, &fingerprint);

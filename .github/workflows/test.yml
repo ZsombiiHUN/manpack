@@ -30,7 +30,9 @@ jobs:
       - run: rustup update stable --no-self-update && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # One command, because cargo builds shared crates again for every other choice of packages
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --no-fail-fast -- --skip loss_and_jitter --skip delay_through --skip channel_rules
+      # They measure milliseconds: one at a time, with the machine to themselves
+      - run: cargo test --workspace --test end_to_end --locked -- --nocapture --test-threads 1 loss_and_jitter delay_through channel_rules
       # As people install it: starts by itself, listens, writes its log, and goes without a trace
       - name: Windows service
         shell: pwsh
@@ -66,15 +68,76 @@ jobs:
           if (Get-NetFirewallRule -DisplayName 'Manpack server' -ErrorAction SilentlyContinue) { throw 'the rule is still there' }
           if (-not (Test-Path "$folder\server-key.der")) { throw 'the certificate is gone' }
           exit 0
-  # People host servers on Linux, too
-  server-on-linux:
+  linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
+    env:
+      # Where the app listens for other copies
+      XDG_RUNTIME_DIR: /tmp/manpack-run
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup update stable --no-self-update && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo test -p manpack-proto -p manpack-server -p manpack-headless --locked
+      - run: rustup component add clippy && mkdir -m 700 "$XDG_RUNTIME_DIR"
+      # Vulkan in software, for the test that looks at every page
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev mesa-vulkan-drivers shellcheck
+      - run: shellcheck packaging/linux/manpack-arma packaging/linux/appimage.sh
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked --no-fail-fast -- --skip loss_and_jitter --skip delay_through --skip channel_rules
+      # They measure milliseconds: one at a time, with the machine to themselves
+      - run: cargo test --workspace --test end_to_end --locked -- --nocapture --test-threads 1 loss_and_jitter delay_through channel_rules
+      # A joystick that exists only in software
+      - run: |
+          sudo modprobe -a uinput evdev
+          test=$(cargo test -p manpack-core --lib --locked --no-run --message-format=json | jq -r 'select(.executable != null) | .executable')
+          sudo "$test" a_joystick --ignored
+  # Voice without radio mods: Bohemia's Arma for the Mac cannot load them
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Other computers in the tests of the server. A Mac has only 127.0.0.1 by itself
+      - run: sudo ifconfig lo0 alias 127.0.0.2
+        if: ${{ !cancelled() }}
+      - run: cargo test --workspace --locked --no-fail-fast -- --skip loss_and_jitter --skip delay_through --skip channel_rules
+        if: ${{ !cancelled() }}
+      # They measure milliseconds: one at a time, with the machine to themselves
+      - run: cargo test --workspace --test end_to_end --locked -- --nocapture --test-threads 1 loss_and_jitter delay_through channel_rules
+        if: ${{ !cancelled() }}
+  # As people install it on Linux: starts, opens its window and takes a clicked invite. Built on an old system, see above.
+  linux-app:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup update stable --no-self-update && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev xvfb xdotool libgl1-mesa-dri libegl1 libxkbcommon-x11-0 squashfs-tools
+      - run: cargo build --release --locked -p manpack && packaging/linux/appimage.sh
+      - name: Start it, click an invite
+        env:
+          DISPLAY: ":9"
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          set -ex
+          Xvfb :9 &
+          sleep 1
+          app=$(ls "$PWD"/target/appimage/*.AppImage)
+          "$app" &
+          for _ in $(seq 60); do xdotool search --onlyvisible --name '^Manpack$' && break; sleep 0.5; done
+          sleep 2
+          xdotool search --onlyvisible --name '^Manpack$'
+          timeout 20 "$app" --invite "manpack://voice.example.com?fingerprint=$(printf 'ab%.0s' $(seq 32))"
+          grep -q "x-scheme-handler/manpack" ~/.local/share/applications/manpack-link.desktop
+          test "$(stat -c %a ~/.config/Manpack/identity.key)" = 600
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: manpack-app-linux-x64
+          path: target/appimage/
   # As people install it on Linux. Built on an old system, because a program needs a C library at least that new.
   linux-package:
     strategy:

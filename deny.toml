@@ -1,7 +1,7 @@
 # Checked by `cargo deny check`: known security holes, licences and where the code comes from.
 
 [graph]
-targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-apple-darwin"]
 
 [advisories]
 # All in zip 8, which velopack still needs. They are about unpacking hostile archives; the updater opens only
