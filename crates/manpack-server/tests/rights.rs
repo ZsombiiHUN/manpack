@@ -542,6 +542,10 @@ async fn what_people_see_stays_true_whatever_happens() {
             }
         }
         admin.all().await;
+        // What somebody still has under way would otherwise happen between two looks at the server
+        for (mirror, peer) in &mut peers {
+            peer.all().await.into_iter().for_each(|m| mirror.apply(m));
+        }
         // Nobody may leave while the others are compared
         let mut here = Vec::new();
         for (n, (mut mirror, mut peer)) in peers.into_iter().enumerate() {
