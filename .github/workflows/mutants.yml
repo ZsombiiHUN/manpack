@@ -1,0 +1,67 @@
+# Breaks the encryption and the rights on purpose, one place at a time, and looks whether a test notices. What no test
+# notices is listed in the summary of the run; that is no failure, but a hint where a test is missing.
+#
+# Takes hours of GitHub's time, so somebody has to start it: Actions, Mutants, Run workflow.
+name: Mutants
+on:
+  workflow_dispatch:
+  push:
+    paths: [.github/workflows/mutants.yml]
+permissions:
+  contents: read
+concurrency:
+  group: mutants-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mutants:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: encryption
+            files: -f crates/manpack-proto/src/e2e.rs -f crates/manpack-proto/src/sframe.rs -f crates/manpack-proto/src/identity.rs -f crates/manpack-proto/src/tls.rs -f crates/manpack-proto/src/voice.rs
+            tests: --test-package manpack-proto
+          # Only the tests about keys and voices: the others take long and do not touch this
+          - name: encryption in the client
+            files: -f crates/manpack-core/src/crypto.rs
+            tests: --test-package manpack-core -- --lib --test end_to_end -- crypto whispering voice_goes_on
+          - name: rights 1
+            files: &rights -f crates/manpack-proto/src/roles.rs -f crates/manpack-server/src/manage.rs -f crates/manpack-server/src/state.rs
+            tests: --shard 0/4 --test-package manpack-server -- --lib --test rights --test attacks
+          - name: rights 2
+            files: *rights
+            tests: --shard 1/4 --test-package manpack-server -- --lib --test rights --test attacks
+          - name: rights 3
+            files: *rights
+            tests: --shard 2/4 --test-package manpack-server -- --lib --test rights --test attacks
+          - name: rights 4
+            files: *rights
+            tests: --shard 3/4 --test-package manpack-server -- --lib --test rights --test attacks
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup update stable --no-self-update && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        with:
+          tool: cargo-mutants@27.1.0
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - name: Break it and test it
+        run: |
+          code=0
+          cargo mutants --in-place --exclude-re 'impl (fmt::)?Debug' ${{ matrix.files }} ${{ matrix.tests }} || code=$?
+          {
+            echo "### ${{ matrix.name }}: $(wc -l < mutants.out/caught.txt) noticed, $(wc -l < mutants.out/missed.txt) not, $(wc -l < mutants.out/timeout.txt) hung"
+            echo '```'
+            cat mutants.out/missed.txt mutants.out/timeout.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          # 2: some were not noticed, 3: some made a test hang. Anything else means that it did not work.
+          [[ $code == 0 || $code == 2 || $code == 3 ]]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: mutants ${{ matrix.name }}
+          path: mutants.out/*.txt
