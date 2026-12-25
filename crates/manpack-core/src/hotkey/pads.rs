@@ -312,7 +312,7 @@ mod windows {
         let mut text = String::from_utf16_lossy(&name[..length]);
         manpack_proto::tidy(&mut text, 40);
         let text = text.trim().to_owned();
-        (known && !text.is_empty()).then_some(text)
+        (known != 0 && !text.is_empty()).then_some(text)
     }
 }
 
