@@ -10,6 +10,8 @@ mod theme;
 mod ui_test;
 mod updates;
 mod widgets;
+#[cfg(windows)]
+mod wine;
 
 use links::Request;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -24,11 +26,15 @@ use manpack_core::settings::Profile;
 fn main() {
     // First of all: the installer starts this program for its own purposes, too. Also installs an update that was
     // downloaded last time.
-    velopack::VelopackApp::build()
-        .on_after_install_fast_callback(|_| drop(links::register()))
-        .on_after_update_fast_callback(|_| drop(links::register()))
-        .on_before_uninstall_fast_callback(|_| links::unregister())
-        .run();
+    let mut installer = velopack::VelopackApp::build();
+    #[cfg(windows)]
+    {
+        installer = installer
+            .on_after_install_fast_callback(|_| drop(links::register()))
+            .on_after_update_fast_callback(|_| drop(links::register()))
+            .on_before_uninstall_fast_callback(|_| links::unregister());
+    }
+    installer.run();
     if let Err(e) = run() {
         report(&format!("Manpack could not start.\n\n{e}"));
         std::process::exit(1);
@@ -90,6 +96,14 @@ fn open_window(
             ..Default::default()
         };
         options.wgpu_options.wgpu_setup = small_wgpu().into();
+        // X tells us about the keys only while an X window has the focus, so ours must be one, also under Wayland
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty()) {
+            use winit::platform::x11::EventLoopBuilderExtX11;
+            options.event_loop_builder = Some(Box::new(|builder| {
+                builder.with_x11();
+            }));
+        }
         let result = catch_unwind(AssertUnwindSafe(|| {
             eframe::run_native(
                 "Manpack",
@@ -97,6 +111,8 @@ fn open_window(
                 Box::new(|cc| {
                     let (manpack, requests) = waiting.take().ok_or("The window was already open")?;
                     theme::color_title_bar(cc);
+                    #[cfg(windows)]
+                    wine::guard_window(cc);
                     Ok(Box::new(app::App::new(&cc.egui_ctx, manpack, connect_to, requests)))
                 }),
             )

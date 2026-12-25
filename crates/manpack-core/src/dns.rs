@@ -22,7 +22,7 @@ const MAX_RECORDS: usize = 16;
 /// Host and port of each server for that domain; empty if there is no such record.
 pub async fn servers(domain: &str) -> Vec<(String, u16)> {
     let name = format!("_manpack._udp.{domain}");
-    let records = tokio::task::spawn_blocking(move || query(&name)).await.unwrap_or_default();
+    let records = query(name).await;
     in_order(records, |below| {
         // Only spreads the load, so it need not be a secret
         let random = RandomState::new().build_hasher().finish();
@@ -53,7 +53,12 @@ fn in_order(mut records: Vec<Record>, mut random: impl FnMut(u32) -> u32) -> Vec
 }
 
 #[cfg(windows)]
-fn query(name: &str) -> Vec<Record> {
+async fn query(name: String) -> Vec<Record> {
+    tokio::task::spawn_blocking(move || ask_windows(&name)).await.unwrap_or_default()
+}
+
+#[cfg(windows)]
+fn ask_windows(name: &str) -> Vec<Record> {
     use windows_sys::Win32::NetworkManagement::Dns::{
         DNS_QUERY_STANDARD, DNS_RECORDW, DNS_TYPE_SRV, DnsFree, DnsFreeRecordList, DnsQuery_W,
     };
@@ -110,10 +115,23 @@ unsafe fn text(text: *const u16) -> String {
     String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, length) })
 }
 
-/// Bots elsewhere need the address with its port.
 #[cfg(not(windows))]
-fn query(_: &str) -> Vec<Record> {
-    Vec::new()
+async fn query(name: String) -> Vec<Record> {
+    use hickory_resolver::proto::rr::RData;
+    use hickory_resolver::{ResolverBuilder, TokioResolver};
+    // With the servers that this PC is set up to ask
+    let Ok(resolver) = TokioResolver::builder_tokio().and_then(ResolverBuilder::build) else { return Vec::new() };
+    // The final dot keeps the PC's own domain from being added
+    let Ok(answer) = resolver.srv_lookup(format!("{name}.")).await else { return Vec::new() };
+    let records = answer.answers().iter().filter_map(|r| if let RData::SRV(srv) = &r.data { Some(srv) } else { None });
+    records
+        .map(|srv| Record {
+            priority: srv.priority,
+            weight: srv.weight,
+            host: srv.target.to_ascii().trim_end_matches('.').to_owned(),
+            port: srv.port,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -138,11 +156,11 @@ mod tests {
     }
 
     /// Asks the internet, so it runs only by hand: `cargo test -p manpack-core dns -- --ignored`
-    #[test]
+    #[tokio::test]
     #[ignore = "needs the internet"]
-    fn a_real_record() {
-        let found = query("_imaps._tcp.gmail.com");
+    async fn a_real_record() {
+        let found = query("_imaps._tcp.gmail.com".into()).await;
         assert!(found.iter().any(|r| r.host == "imap.gmail.com" && r.port == 993), "{found:?}");
-        assert_eq!(query("_manpack._udp.example.com").len(), 0);
+        assert_eq!(query("_manpack._udp.example.com".into()).await.len(), 0);
     }
 }

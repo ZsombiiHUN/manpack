@@ -99,7 +99,7 @@ pub struct Settings {
     pub last_server: Bookmark,
     /// Newest first
     pub recent_servers: Vec<RecentServer>,
-    /// cpal device ID; None follows the Windows default
+    /// cpal device ID; None follows the system
     pub input_device: Option<String>,
     pub output_device: Option<String>,
     pub mic_mode: MicMode,
@@ -258,8 +258,15 @@ impl Profile {
     }
 
     pub fn default_folder() -> PathBuf {
-        let base = std::env::var_os("APPDATA").or_else(|| std::env::var_os("HOME")).unwrap_or_else(|| ".".into());
-        Path::new(&base).join("Manpack")
+        let path = |name| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+        let base = if cfg!(windows) {
+            path("APPDATA")
+        } else if cfg!(target_os = "macos") {
+            path("HOME").map(|home| home.join("Library/Application Support"))
+        } else {
+            path("XDG_CONFIG_HOME").or_else(|| Some(path("HOME")?.join(".config")))
+        };
+        base.unwrap_or_else(|| ".".into()).join("Manpack")
     }
 
     pub fn folder(&self) -> &Path {
@@ -318,10 +325,16 @@ impl Profile {
     }
 }
 
-/// A crash or full disk leaves the old file intact.
+/// A crash or full disk leaves the old file intact. Only this user may read it; on Windows the folder decides that.
 fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let temporary = path.with_extension("tmp");
-    std::fs::write(&temporary, bytes)?;
+    // One left over from a crash may have other rights
+    let _ = std::fs::remove_file(&temporary);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    io::Write::write_all(&mut options.open(&temporary)?, bytes)?;
     std::fs::rename(temporary, path)
 }
 

@@ -1,5 +1,6 @@
-//! Joysticks, throttles, pedals and gamepads through Windows' Raw Input, the one interface that has no limit of 32
-//! buttons and also reports them while another program has the focus.
+//! Joysticks, throttles, pedals and gamepads. On Windows through Raw Input, the one interface that has no limit of 32
+//! buttons and also reports them while another program has the focus. On Linux straight from the kernel, which lets
+//! whoever sits at the PC read controllers, though not keyboards.
 
 /// Hats come after the buttons: ten numbers for each, of which four are in use.
 const HATS: u16 = 1000;
@@ -14,7 +15,7 @@ pub fn button_name(button: u16) -> String {
 }
 
 /// The directions of a hat in one position. Between two directions, both count.
-#[cfg_attr(not(windows), expect(dead_code, reason = "only Windows has controllers so far"))]
+#[cfg_attr(target_os = "macos", allow(dead_code, reason = "macOS has no controllers so far, only the tests use this"))]
 fn hat_buttons(hat: u16, position: i64, lowest: i64, highest: i64) -> impl Iterator<Item = u16> {
     let steps = highest - lowest + 1;
     // Anything else means that nobody touches it
@@ -29,6 +30,8 @@ fn hat_buttons(hat: u16, position: i64, lowest: i64, highest: i64) -> impl Itera
         .map(move |side| HATS + hat * 10 + side)
 }
 
+#[cfg(target_os = "linux")]
+pub use linux::{Pads, device_name};
 #[cfg(windows)]
 pub use windows::{Pads, device_name};
 
@@ -313,14 +316,147 @@ mod windows {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::hat_buttons;
+    use evdev::{AbsoluteAxisCode, Device, KeyCode};
+    use std::collections::{BTreeSet, HashMap};
+    use std::path::PathBuf;
+    use std::sync::{LazyLock, Mutex};
+
+    /// Everything below is on keyboards, everything between the two on mice.
+    const FIRST_BUTTON: u16 = 0x120;
+    /// The buttons of drawing tablets and the like
+    const NO_BUTTON: std::ops::Range<u16> = 0x140..0x2C0;
+    const HATS: [(AbsoluteAxisCode, AbsoluteAxisCode); 4] = [
+        (AbsoluteAxisCode::ABS_HAT0X, AbsoluteAxisCode::ABS_HAT0Y),
+        (AbsoluteAxisCode::ABS_HAT1X, AbsoluteAxisCode::ABS_HAT1Y),
+        (AbsoluteAxisCode::ABS_HAT2X, AbsoluteAxisCode::ABS_HAT2Y),
+        (AbsoluteAxisCode::ABS_HAT3X, AbsoluteAxisCode::ABS_HAT3Y),
+    ];
+
+    /// Of all that were ever connected, so that a key can still be shown after unplugging
+    static NAMES: LazyLock<Mutex<HashMap<u32, String>>> = LazyLock::new(Mutex::default);
+
+    pub fn device_name(id: u32) -> String {
+        crate::shared::lock(&NAMES).get(&id).cloned().unwrap_or_else(|| "Controller".into())
+    }
+
+    struct Pad {
+        file: Device,
+        id: u32,
+        /// In the kernel's order. The first is button 1.
+        buttons: Vec<KeyCode>,
+        hats: Vec<usize>,
+        down: BTreeSet<u16>,
+    }
+
+    impl Pad {
+        fn new(file: Device) -> Option<Self> {
+            let is_button = |k: &KeyCode| k.code() >= FIRST_BUTTON && !NO_BUTTON.contains(&k.code());
+            let buttons: Vec<_> = file.supported_keys()?.iter().filter(is_button).collect();
+            if buttons.is_empty() {
+                return None;
+            }
+            let axes = file.supported_absolute_axes();
+            let hats = (0..HATS.len()).filter(|n| axes.is_some_and(|a| a.contains(HATS[*n].0))).collect();
+            let id = u32::from(file.input_id().vendor()) << 16 | u32::from(file.input_id().product());
+            let mut name = file.name().unwrap_or_default().to_owned();
+            manpack_proto::tidy(&mut name, 40);
+            if !name.trim().is_empty() {
+                crate::shared::lock(&NAMES).insert(id, name.trim().to_owned());
+            }
+            Some(Self { file, id, buttons, hats, down: BTreeSet::new() })
+        }
+
+        /// What is held now. An error if the device is gone.
+        fn look(&self) -> std::io::Result<BTreeSet<u16>> {
+            let keys = self.file.get_key_state()?;
+            let mut down: BTreeSet<u16> =
+                self.buttons.iter().zip(1..).filter(|(k, _)| keys.contains(**k)).map(|(_, n)| n).collect();
+            if !self.hats.is_empty() {
+                let axes = self.file.get_abs_state()?;
+                for hat in &self.hats {
+                    let at = |axis: AbsoluteAxisCode| axes.get(usize::from(axis.0)).map_or(0, |a| a.value.signum());
+                    // As a position on the clock, like Windows counts it
+                    let position = match (at(HATS[*hat].0), at(HATS[*hat].1)) {
+                        (0, -1) => 0,
+                        (1, -1) => 1,
+                        (1, 0) => 2,
+                        (1, 1) => 3,
+                        (0, 1) => 4,
+                        (-1, 1) => 5,
+                        (-1, 0) => 6,
+                        (-1, -1) => 7,
+                        _ => continue,
+                    };
+                    down.extend(hat_buttons(*hat as u16, position, 0, 7));
+                }
+            }
+            Ok(down)
+        }
+    }
+
+    /// Every device that could be opened; None if it is no controller
+    pub struct Pads(HashMap<PathBuf, Option<Pad>>);
+
+    impl Pads {
+        #[expect(clippy::unnecessary_wraps, reason = "it may fail on Windows")]
+        pub fn open() -> Option<Self> {
+            Some(Self(HashMap::new()))
+        }
+
+        /// Takes in what is held, and tells whether any button changed. `check` also looks for new devices.
+        pub fn read(&mut self, check: bool) -> bool {
+            if check {
+                self.find_new();
+            }
+            let mut touched = false;
+            self.0.retain(|_, pad| {
+                let Some(pad) = pad else { return true };
+                let Ok(down) = pad.look() else { return false };
+                touched |= down != pad.down;
+                pad.down = down;
+                true
+            });
+            touched
+        }
+
+        fn find_new(&mut self) {
+            let files = std::fs::read_dir("/dev/input").into_iter().flatten().filter_map(|f| Some(f.ok()?.path()));
+            let files: Vec<_> =
+                files.filter(|f| f.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"event"))).collect();
+            // The next device may get the same number
+            self.0.retain(|file, _| files.contains(file));
+            for file in files {
+                // Those that we may not read, or not yet, are tried again
+                if !self.0.contains_key(&file)
+                    && let Ok(device) = Device::open(&file)
+                {
+                    self.0.insert(file, Pad::new(device));
+                }
+            }
+        }
+
+        pub fn is_down(&self, device: u32, button: u16) -> bool {
+            self.0.values().flatten().any(|pad| pad.id == device && pad.down.contains(&button))
+        }
+
+        pub fn pressed(&self) -> impl Iterator<Item = crate::hotkey::Input> {
+            let pads = self.0.values().flatten();
+            pads.flat_map(|p| p.down.iter().map(|b| crate::hotkey::Input::Pad { device: p.id, button: *b }))
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
 pub struct Pads;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+#[expect(clippy::unused_self, reason = "elsewhere there are controllers to ask")]
 impl Pads {
-    #[expect(clippy::unnecessary_wraps, reason = "it may fail on Windows")]
     pub fn open() -> Option<Self> {
-        Some(Self)
+        None
     }
 
     pub fn read(&mut self, _: bool) -> bool {
@@ -336,7 +472,7 @@ impl Pads {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 pub fn device_name(_: u32) -> String {
     "Controller".into()
 }
@@ -356,6 +492,55 @@ mod tests {
         assert_eq!(hat_buttons(0, 3, 0, 3).collect::<Vec<_>>(), [HATS + 3]);
         assert_eq!(hat_buttons(0, 0, 0, -1).count(), 0);
         assert_eq!((button_name(12), button_name(HATS + 13)), ("button 12".into(), "hat 2 left".into()));
+    }
+
+    /// By hand, as root: `cargo test -p manpack-core a_joystick -- --ignored`
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs /dev/uinput"]
+    fn a_joystick_that_is_plugged_in_used_and_pulled_out() {
+        use evdev::uinput::VirtualDevice;
+        use evdev::{AbsInfo, AbsoluteAxisCode as Axis, AbsoluteAxisEvent, AttributeSet, BusType, InputId};
+        use evdev::{KeyCode, KeyEvent, UinputAbsSetup};
+        let wait = || std::thread::sleep(std::time::Duration::from_millis(300));
+        let id = 0x044F_B10A;
+        let mut pads = Pads::open().unwrap();
+        pads.read(true);
+        let buttons: AttributeSet<_> =
+            [KeyCode::BTN_TRIGGER, KeyCode::BTN_THUMB, KeyCode::BTN_TRIGGER_HAPPY1].into_iter().collect();
+        let hat = |axis| UinputAbsSetup::new(axis, AbsInfo::new(0, -1, 1, 0, 0, 0));
+        let mut stick = VirtualDevice::builder()
+            .unwrap()
+            .name("Test Stick")
+            .input_id(InputId::new(BusType::BUS_USB, 0x044F, 0xB10A, 1))
+            .with_keys(&buttons)
+            .unwrap()
+            .with_absolute_axis(&hat(Axis::ABS_HAT0X))
+            .unwrap()
+            .with_absolute_axis(&hat(Axis::ABS_HAT0Y))
+            .unwrap()
+            .build()
+            .unwrap();
+        wait();
+        assert!(!pads.read(true));
+        assert_eq!(device_name(id), "Test Stick");
+        stick
+            .emit(&[
+                *KeyEvent::new(KeyCode::BTN_TRIGGER_HAPPY1, 1),
+                *AbsoluteAxisEvent::new(Axis::ABS_HAT0X, 1),
+                *AbsoluteAxisEvent::new(Axis::ABS_HAT0Y, -1),
+            ])
+            .unwrap();
+        wait();
+        assert!(pads.read(false));
+        assert!(!pads.read(false), "nothing new");
+        let down: Vec<_> = (0..2000).filter(|b| pads.is_down(id, *b)).collect();
+        assert_eq!(down, [3, HATS, HATS + 1], "the third button, and the hat up and right");
+        assert_eq!(pads.pressed().count(), 3);
+        drop(stick);
+        wait();
+        pads.read(true);
+        assert_eq!(pads.pressed().count(), 0);
     }
 
     #[cfg(windows)]

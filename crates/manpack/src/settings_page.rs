@@ -415,13 +415,13 @@ fn device_choice(ui: &mut Ui, label: &str, devices: &[DeviceName], chosen: &mut 
     let label_id = ui.label(label).id;
     ui.add_space(-4.0);
     let name = match chosen {
-        None => "Windows default",
+        None => "System default",
         Some(id) => devices.iter().find(|d| d.id == *id).map_or("Not connected", |d| &d.name),
     }
     .to_owned();
     let list = egui::ComboBox::from_id_salt(label).selected_text(name).width(ui.available_width()).truncate();
     let shown = list.show_ui(ui, |ui| {
-        ui.selectable_value(chosen, None, "Windows default");
+        ui.selectable_value(chosen, None, "System default");
         for device in devices {
             ui.selectable_value(chosen, Some(device.id.clone()), &device.name);
         }
@@ -439,7 +439,10 @@ fn plugins(ui: &mut Ui, manpack: &Manpack) {
     let files = manpack.plugin_files();
     group(ui, "Installed", |ui| {
         if files.is_empty() {
-            ui.label(dim("No plugins yet. Put their DLL files in the folder below."));
+            ui.label(dim(format!(
+                "No plugins yet. Put their .{} files in the folder below.",
+                std::env::consts::DLL_EXTENSION
+            )));
         }
         for path in files {
             let file = file_name(&path);

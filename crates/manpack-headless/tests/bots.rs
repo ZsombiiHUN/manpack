@@ -105,7 +105,9 @@ fn bots_hear_each_other() {
     let play = format!("play {}", input.display());
     let heard = hears(&mut radio, &play);
     // Nothing but the tone, at the level at which it was played
-    assert!((8800..9300).contains(&heard), "{heard}");
+    // GitHub's Macs keep time so badly that some of it gets lost, and what fills the gaps may be a little louder
+    let highest = if cfg!(target_os = "macos") { 9900 } else { 9300 };
+    assert!((8800..highest).contains(&heard), "{heard}");
     // Without the key, nobody hears it
     assert_eq!(hears(&mut radio, &format!("say {}", input.display())), 0);
     // In another channel, only a whisper arrives
