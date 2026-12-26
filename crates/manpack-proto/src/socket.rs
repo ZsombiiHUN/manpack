@@ -6,6 +6,7 @@
 
 use quinn::udp::{RecvMeta, Transmit};
 use quinn::{AsyncUdpSocket, Endpoint, EndpointConfig, Runtime, ServerConfig, TokioRuntime, UdpPoller};
+use quinn_proto::RandomConnectionIdGenerator;
 use std::fmt;
 use std::io::{self, IoSliceMut};
 use std::net::SocketAddr;
@@ -32,9 +33,24 @@ pub fn client_endpoint(address: SocketAddr) -> io::Result<Endpoint> {
     }
 }
 
+/// Eight random bytes for the number by which a connection's packets are known.
+///
+/// Quinn's own numbers have only three, and it does not check whether the one for a client that has to prove its address
+/// is taken. If it was, that client's packets went to somebody else's connection, and it never got an answer.
+fn random_numbers() -> RandomConnectionIdGenerator {
+    RandomConnectionIdGenerator::new(8)
+}
+
+fn endpoint_config() -> EndpointConfig {
+    let mut config = EndpointConfig::default();
+    config.cid_generator(|| Box::new(random_numbers()));
+    config
+}
+
 /// An endpoint that waits for clients.
 pub fn server_endpoint(config: ServerConfig, address: SocketAddr) -> io::Result<Endpoint> {
-    match Endpoint::server(config.clone(), address) {
+    let socket = std::net::UdpSocket::bind(address)?;
+    match Endpoint::new(endpoint_config(), Some(config.clone()), socket, Arc::new(TokioRuntime)) {
         Err(e) if lacks_options(&e) => plain(Some(config), std::net::UdpSocket::bind(address)?),
         result => result,
     }
@@ -55,7 +71,7 @@ fn plain(server: Option<ServerConfig>, socket: std::net::UdpSocket) -> io::Resul
     socket.set_nonblocking(true)?;
     let socket = Arc::new(Plain(UdpSocket::from_std(socket)?));
     let runtime: Arc<dyn Runtime> = Arc::new(TokioRuntime);
-    Endpoint::new_with_abstract_socket(EndpointConfig::default(), server, socket, runtime)
+    Endpoint::new_with_abstract_socket(endpoint_config(), server, socket, runtime)
 }
 
 #[derive(Debug)]
@@ -134,7 +150,17 @@ impl UdpPoller for Writable {
 mod tests {
     use super::*;
     use crate::{client_config, generate_certificate, server_config};
+    use quinn::ConnectionIdGenerator;
+    use std::collections::HashSet;
     use std::net::Ipv6Addr;
+
+    #[test]
+    fn connections_do_not_share_numbers() {
+        // Of Quinn's own, about 300 would be there twice
+        let mut numbers = random_numbers();
+        let different: HashSet<_> = (0..100_000).map(|_| numbers.generate_cid().to_vec()).collect();
+        assert_eq!(different.len(), 100_000);
+    }
 
     #[tokio::test]
     async fn the_plain_socket_carries_quic_and_survives_strangers() {
