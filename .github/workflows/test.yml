@@ -1,15 +1,30 @@
+# GitHub's computers cost money while the repository is private: a minute on Windows counts as 2, one on a Mac as 10.
+# So pull requests get the Linux tests and the look at the dependencies, about 10 minutes. The same Linux tests after a
+# merge leave a cache behind, without which every new pull request takes 20 minutes longer.
+#
+# The rest, about 200 minutes with everything, has to be started: Actions, Test, Run workflow, or
+#   gh workflow run test.yml --ref <branch> -f what=windows
+# Do that before a release, and when a change is about Windows, the Mac or the packages. Pull requests skip those jobs,
+# which counts as passed for the rules of the main branch.
 name: Test
 on:
   push:
-    branches: [main, "feat/**"]
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      what:
+        description: What to test
+        type: choice
+        options: [everything, windows, mac, linux, packages]
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.ref }}
+  group: ${{ github.event_name }}-${{ github.ref }}-${{ inputs.what }}
   cancel-in-progress: true
 jobs:
   check:
+    if: github.event_name == 'workflow_dispatch' && contains(fromJSON('["everything", "windows"]'), inputs.what)
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -23,6 +38,7 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
   test:
+    if: github.event_name == 'workflow_dispatch' && contains(fromJSON('["everything", "windows"]'), inputs.what)
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -69,6 +85,7 @@ jobs:
           if (-not (Test-Path "$folder\server-key.der")) { throw 'the certificate is gone' }
           exit 0
   linux:
+    if: github.event_name != 'workflow_dispatch' || contains(fromJSON('["everything", "linux"]'), inputs.what)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -78,11 +95,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup update stable --no-self-update && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: rustup component add clippy && mkdir -m 700 "$XDG_RUNTIME_DIR"
+      - run: rustup component add rustfmt clippy && mkdir -m 700 "$XDG_RUNTIME_DIR"
+      - run: cargo fmt --all --check
       # Vulkan in software, for the test that looks at every page
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev mesa-vulkan-drivers shellcheck
       - run: shellcheck packaging/linux/manpack-arma packaging/linux/appimage.sh
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo doc --workspace --no-deps --document-private-items --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
       - run: cargo test --workspace --locked --no-fail-fast -- --skip loss_and_jitter --skip delay_through --skip channel_rules
       # They measure milliseconds: one at a time, with the machine to themselves
       - run: cargo test --workspace --test end_to_end --locked -- --nocapture --test-threads 1 loss_and_jitter delay_through channel_rules
@@ -93,6 +114,7 @@ jobs:
           sudo "$test" a_joystick --ignored
   # Voice without radio mods: Bohemia's Arma for the Mac cannot load them
   mac:
+    if: github.event_name == 'workflow_dispatch' && contains(fromJSON('["everything", "mac"]'), inputs.what)
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -110,6 +132,7 @@ jobs:
         if: ${{ !cancelled() }}
   # As people install it on Linux: starts, opens its window and takes a clicked invite. Built on an old system, see above.
   linux-app:
+    if: github.event_name == 'workflow_dispatch' && contains(fromJSON('["everything", "packages"]'), inputs.what)
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     steps:
@@ -139,15 +162,15 @@ jobs:
           name: manpack-app-linux-x64
           path: target/appimage/
   # As people install it on Linux. Built on an old system, because a program needs a C library at least that new.
+  # Two jobs and no matrix: when a matrix is skipped, GitHub does not report the names that the main branch asks for.
   linux-package:
-    strategy:
-      matrix:
-        include:
-          - { runner: ubuntu-22.04, name: x64 }
-          - { runner: ubuntu-22.04-arm, name: arm64 }
-    runs-on: ${{ matrix.runner }}
+    name: linux-package (ubuntu-22.04, x64)
+    if: github.event_name == 'workflow_dispatch' && contains(fromJSON('["everything", "packages"]'), inputs.what)
+    runs-on: ubuntu-22.04
     timeout-minutes: 30
-    steps:
+    env:
+      PACKAGE: manpack-server-linux-x64
+    steps: &package
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup update stable --no-self-update && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -172,9 +195,18 @@ jobs:
           sudo test -e /var/lib/private/manpack-server/server-key.der
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: manpack-server-linux-${{ matrix.name }}
+          name: ${{ env.PACKAGE }}
           path: target/package/*.deb
+  linux-package-arm:
+    name: linux-package (ubuntu-22.04-arm, arm64)
+    if: github.event_name == 'workflow_dispatch' && contains(fromJSON('["everything", "packages"]'), inputs.what)
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 30
+    env:
+      PACKAGE: manpack-server-linux-arm64
+    steps: *package
   container:
+    if: github.event_name == 'workflow_dispatch' && contains(fromJSON('["everything", "packages"]'), inputs.what)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -196,6 +228,7 @@ jobs:
           test "$(look | grep -c "$after")" = 2
           time docker compose -f packaging/compose.yaml down -v
   dependencies:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
