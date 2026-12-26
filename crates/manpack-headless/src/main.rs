@@ -91,7 +91,7 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn write_wav(path: &str, stereo: &[i16]) {
+fn write_wav(path: &str, stereo: &[i16]) -> Result<(), String> {
     let size = stereo.len() as u32 * 2;
     let mut bytes = Vec::with_capacity(44 + size as usize);
     bytes.extend(b"RIFF");
@@ -107,7 +107,7 @@ fn write_wav(path: &str, stereo: &[i16]) {
     bytes.extend(b"data");
     bytes.extend(size.to_le_bytes());
     bytes.extend(stereo.iter().flat_map(|s| s.to_le_bytes()));
-    std::fs::write(path, bytes).expect("a writable recording");
+    std::fs::write(path, bytes).map_err(|e| format!("{path}: {e}"))
 }
 
 fn why(connection: &Connection) -> String {
@@ -281,7 +281,7 @@ fn main() {
             "record" => audio.lock().unwrap().heard = Some(Vec::new()),
             "stop" => {
                 let heard = audio.lock().unwrap().heard.take().unwrap_or_default();
-                write_wav(rest, &heard);
+                result = write_wav(rest, &heard);
             }
             "join" => {
                 let named =

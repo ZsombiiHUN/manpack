@@ -384,6 +384,41 @@ fn reconnects_after_a_server_restart() {
     assert!(is_tone(b.listen(300).0));
 }
 
+#[test]
+fn switching_servers_cancels_pending_reconnects() {
+    let first = TestServer::new();
+    let second = TestServer::start(&Config { name: "Second".into(), ..config() }, generate_certificate().unwrap());
+    let peer = Peer::new("Switcher");
+    peer.connect(first.address);
+    first.stop();
+    wait("a pending reconnect", || matches!(peer.connection(), Connection::Connecting { lost: Some(_), .. }));
+    peer.connect(second.address);
+    // Allow time for the previous session's one-second retry to fire.
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(peer.connection(), Connection::Online);
+    assert!(peer.manpack.shared.with_model(|m| m.server.name == "Second"));
+    for _ in 0..2 {
+        peer.manpack.disconnect();
+        assert_eq!(peer.connection(), Connection::Offline);
+        assert_eq!((peer.id(), peer.sees()), (0, 0));
+        assert!(peer.manpack.shared.with_model(|m| m.channels.is_empty()));
+    }
+}
+
+#[test]
+fn cancelling_a_dial_repeatedly_leaves_the_client_offline() {
+    let peer = Peer::new("Switcher");
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let address = socket.local_addr().unwrap().to_string();
+    for _ in 0..32 {
+        peer.manpack.connect(&address, "");
+        std::thread::yield_now();
+        peer.manpack.disconnect();
+        assert_eq!(peer.connection(), Connection::Offline);
+        assert_eq!(peer.sees(), 0);
+    }
+}
+
 /// Forwards UDP between one client and the server, losing and delaying packets.
 fn bad_network(server: SocketAddr, loss: f64, jitter_ms: f64, stop: Arc<AtomicBool>) -> SocketAddr {
     let runtime = tokio::runtime::Runtime::new().unwrap();

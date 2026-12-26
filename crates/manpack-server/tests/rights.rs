@@ -375,6 +375,47 @@ impl Drop for TempFile {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_deepest_allowed_channel_survives_a_restart() {
+    let file = TempFile(std::env::temp_dir().join(format!("manpack-depth-{}.toml", std::process::id())));
+    let admin = Identity::generate();
+    let mut channels = Vec::new();
+    for level in (1..MAX_DEPTH).rev() {
+        channels = vec![Channel { name: level.to_string(), channels, ..Channel::default() }];
+    }
+    let config =
+        Config { listen: "127.0.0.1:0".parse().unwrap(), admins: vec![admin.uid()], channels, ..Config::default() };
+    std::fs::write(&file.0, config.to_text()).unwrap();
+    let (cert, key) = generate_certificate().unwrap();
+    let server = Server::start(&Config::load(&file.0).unwrap(), cert, key).unwrap();
+    let mut peer = login_as(&admin, &server, "127.0.0.1:0", "Admin", "").await.unwrap().unwrap();
+    let parent = peer.channels.iter().find(|c| c.name == (MAX_DEPTH - 1).to_string()).unwrap().id;
+    let edit = |parent, name: &str| ClientMessage::EditChannel {
+        info: ChannelInfo { parent, name: name.into(), ..ChannelInfo::default() },
+        password: NewPassword::Keep,
+    };
+    peer.send(edit(parent, "Last level")).await;
+    let replies = peer.all().await;
+    assert!(!replies.iter().any(|m| matches!(m, ServerMessage::Notice(_))), "{replies:?}");
+    let last = replies
+        .iter()
+        .find_map(|m| match m {
+            ServerMessage::ChannelAdded(c) if c.name == "Last level" => Some(c.id),
+            _ => None,
+        })
+        .unwrap();
+    peer.send(edit(last, "One too many")).await;
+    peer.notice("Channels cannot be nested any deeper").await;
+    server.stop().await;
+    let saved = Config::load(&file.0).expect("an accepted channel edit must leave a loadable server file");
+    let mut level = &saved.channels;
+    for _ in 1..MAX_DEPTH {
+        level = &level[0].channels;
+    }
+    assert_eq!(level[0].name, "Last level");
+    assert_eq!(level[0].channels.len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn changes_survive_a_restart_and_never_overwrite_somebodys_work() {
     let file = TempFile(std::env::temp_dir().join(format!("manpack-config-{}.toml", std::process::id())));
     let admin = Identity::generate();

@@ -25,6 +25,20 @@ pub fn to_f32(sample: i16) -> f32 {
     f32::from(sample) / 32768.0
 }
 
+/// Far above full scale: loud microphones may exceed 1, only nonsense exceeds this.
+const SENSELESS: f32 = 100.0;
+
+/// Silences samples that are no numbers or absurdly large, as a broken driver may deliver them. Filters would remember
+/// them forever, and the noise suppressor's Fourier transform can end the program over them.
+pub fn drop_senseless(samples: &mut [f32]) {
+    for s in samples {
+        // Also true for NaN, which is not in any range
+        if !(-SENSELESS..=SENSELESS).contains(s) {
+            *s = 0.0;
+        }
+    }
+}
+
 /// Second-order high-pass at 80 Hz against rumble, bumps and hum.
 struct HighPass {
     b: [f32; 3],
@@ -171,6 +185,7 @@ impl Default for MicChain {
 
 impl MicChain {
     pub fn process(&mut self, block: &mut [f32; FRAME], options: MicOptions) -> MicLevel {
+        drop_senseless(block);
         self.high_pass.process(block);
         // Always run it: its speech detection drives voice activation and gain
         let mut input = [0f32; FRAME];
@@ -207,6 +222,9 @@ pub struct Resampler {
 
 impl Resampler {
     pub fn new(from: u32, to: u32, channels: usize) -> Result<Self, String> {
+        if channels == 0 {
+            return Err("sound needs at least one channel".into());
+        }
         let chunk = (from as usize / 200).max(1); // 5 ms
         let ratio = f64::from(to) / f64::from(from);
         let inner = if from == to {
