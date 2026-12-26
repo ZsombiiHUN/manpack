@@ -384,6 +384,66 @@ fn reconnects_after_a_server_restart() {
     assert!(is_tone(b.listen(300).0));
 }
 
+/// Not in the first channel, where the server puts everybody who arrives.
+#[test]
+fn a_lost_connection_leads_back_to_the_same_channel() {
+    let certificate = generate_certificate().unwrap();
+    let channels = vec![
+        Channel { name: "Lobby".into(), ..Channel::default() },
+        Channel { name: "Arma".into(), ..Channel::default() },
+        Channel { name: "Command".into(), password: "secret".into(), ..Channel::default() },
+    ];
+    let server = TestServer::start(&Config { channels: channels.clone(), ..config() }, certificate.clone());
+    let (a, b, c) = (Peer::new("a"), Peer::new("b"), Peer::new("c"));
+    for p in [&a, &b, &c] {
+        p.connect(server.address);
+    }
+    a.manpack.join_channel(2, "");
+    b.manpack.join_channel(2, "");
+    c.manpack.join_channel(3, "secret");
+    wait("the moves", || a.channel() == "Arma" && b.channel() == "Arma" && c.channel() == "Command");
+    let address = server.address;
+    server.stop();
+    wait("noticing it", || [&a, &b, &c].iter().all(|p| p.connection() != Connection::Online));
+    std::thread::sleep(Duration::from_millis(500));
+    let _server = TestServer::start(&Config { listen: address, channels, ..config() }, certificate);
+    for p in [&a, &b, &c] {
+        p.wait_online();
+    }
+    wait("the old channels", || a.channel() == "Arma" && b.channel() == "Arma" && c.channel() == "Command");
+    a.tone.store(true, Relaxed);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(is_tone(b.listen(300).0));
+    // Whoever connects by hand starts where the server puts them
+    a.connect(address);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(a.channel(), "Lobby");
+}
+
+/// The client forgets a mute when somebody goes out of sight, so the server has to as well.
+#[test]
+fn a_mute_does_not_outlast_a_visit_to_a_hidden_channel() {
+    let (officer, b) = (Peer::new("officer"), Peer::new("b"));
+    let hidden = Channel { name: "Hidden".into(), visible_to: "Officer".into(), ..Channel::default() };
+    let config = Config {
+        people: vec![Person { uid: officer.manpack.uid(), name: String::new(), role: "Officer".into() }],
+        channels: vec![Channel { name: "Lobby".into(), ..Channel::default() }, hidden],
+        ..config()
+    };
+    let server = TestServer::start(&config, generate_certificate().unwrap());
+    officer.connect(server.address);
+    b.connect(server.address);
+    wait("both to see each other", || officer.sees() == 2 && b.sees() == 2);
+    b.manpack.shared.set_muted("mod", &[officer.id()], true);
+    officer.manpack.join_channel(2, "");
+    wait("the officer to be out of sight", || b.sees() == 1);
+    officer.manpack.join_channel(1, "");
+    wait("the officer to be back", || b.sees() == 2);
+    officer.tone.store(true, Relaxed);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(is_tone(b.listen(300).0));
+}
+
 /// Forwards UDP between one client and the server, losing and delaying packets.
 fn bad_network(server: SocketAddr, loss: f64, jitter_ms: f64, stop: Arc<AtomicBool>) -> SocketAddr {
     let runtime = tokio::runtime::Runtime::new().unwrap();

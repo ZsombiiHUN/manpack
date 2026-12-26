@@ -7,19 +7,17 @@ type Writer = Box<dyn FnMut(&str) + Send>;
 
 static WRITER: OnceLock<Mutex<Writer>> = OnceLock::new();
 
-/// From now on, everything goes there with the time in front, instead of to the console. Only the first call counts.
+/// From now on, everything goes there instead of to the console. Only the first call counts.
 pub fn log_to(writer: impl FnMut(&str) + Send + 'static) {
     let _ = WRITER.set(Mutex::new(Box::new(writer)));
 }
 
+/// With the time in front
 pub fn log(text: impl AsRef<str>) {
-    let text = text.as_ref();
+    let line = format!("{} {}", date(unix_time()), text.as_ref());
     match WRITER.get() {
-        Some(writer) => {
-            let line = format!("{} {text}", date(unix_time()));
-            writer.lock().unwrap_or_else(PoisonError::into_inner)(&line);
-        }
-        None => println!("{text}"),
+        Some(writer) => writer.lock().unwrap_or_else(PoisonError::into_inner)(&line),
+        None => println!("{line}"),
     }
 }
 
