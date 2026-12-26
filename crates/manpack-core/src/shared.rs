@@ -220,6 +220,14 @@ pub enum AudioEvent {
     Cue(Vec<f32>),
 }
 
+/// Where to go back to after a lost connection
+#[derive(Default)]
+struct Home {
+    channel: Option<ChannelInfo>,
+    /// What the passwords became that opened channels in this session
+    keys: HashMap<ChannelId, PasswordKey>,
+}
+
 pub struct Shared {
     pub profile: Profile,
     pub controls: Controls,
@@ -232,6 +240,7 @@ pub struct Shared {
     link: Mutex<Option<Link>>,
     /// Whose voices the server knows that we do not want. Locked before all others.
     refused: Mutex<HashSet<ClientId>>,
+    home: Arc<Mutex<Home>>,
     pub chooser: Chooser,
     /// Whoever whispered to us last
     whispered: Mutex<Option<ClientId>>,
@@ -291,6 +300,7 @@ impl Shared {
             wishes: Mutex::default(),
             link: Mutex::new(None),
             refused: Mutex::default(),
+            home: Arc::default(),
             chooser: Chooser::default(),
             whispered: Mutex::default(),
             whispers_changed: Notify::new(),
@@ -471,10 +481,43 @@ impl Shared {
     }
 
     pub fn join_channel(&self, channel: ChannelId, password: &str) {
-        self.send_with_password(password, move |key, binding| ClientMessage::JoinChannel {
-            channel,
-            password_proof: key.map(|k| k.prove(binding)),
+        let home = self.home.clone();
+        self.send_with_password(password, move |key, binding| {
+            if let Some(key) = key {
+                lock(&home).keys.insert(channel, key);
+            }
+            ClientMessage::JoinChannel { channel, password_proof: key.map(|k| k.prove(binding)) }
         });
+    }
+
+    /// For a new session, which starts wherever the server puts us.
+    pub fn forget_home(&self) {
+        *lock(&self.home) = Home::default();
+    }
+
+    /// Notes the channel we are in now. Not the one for people who are away, if that is why we are there: the server
+    /// brings us back from it.
+    pub fn remember_home(&self) {
+        let channel = self.with_model(|m| m.own_channel().cloned());
+        if let Some(channel) = channel.filter(|c| !(c.away && self.controls.away.load(Relaxed))) {
+            lock(&self.home).channel = Some(channel);
+        }
+    }
+
+    /// Asks for the channel we were in when the connection was lost, if it is still there.
+    pub fn go_home(&self, channels: &[ChannelInfo], current: ChannelId) {
+        let message = {
+            let home = lock(&self.home);
+            let Some(old) = &home.channel else { return };
+            // A server may number its channels anew when it restarts
+            let same = |c: &&ChannelInfo| (c.parent, &c.name) == (old.parent, &old.name);
+            let Some(channel) = channels.iter().find(same).map(|c| c.id).filter(|id| *id != current) else { return };
+            let key = home.keys.get(&old.id).copied();
+            let binding = lock(&self.link).as_ref().map(|l| l.binding);
+            let password_proof = key.zip(binding).map(|(key, binding)| key.prove(&binding));
+            ClientMessage::JoinChannel { channel, password_proof }
+        };
+        self.send(message);
     }
 
     pub fn create_channel(&self, parent: ChannelId, name: &str, password: &str) {
@@ -672,12 +715,17 @@ impl Shared {
     }
 
     pub fn forget_client(&self, client: ClientId) {
-        // Somebody else may get this number
-        lock(&self.refused).remove(&client);
         lock(&self.whispered).take_if(|c| *c == client);
         lock(&self.wishes).values_mut().for_each(|w| {
             w.muted.remove(&client);
         });
+        // Somebody else may get this number. And whoever only went where we cannot see them keeps theirs, so the server
+        // must forget the mute like we do, or they would stay silent after coming back.
+        let mut refused = lock(&self.refused);
+        if refused.remove(&client) {
+            self.send(ClientMessage::MuteClients { clients: vec![client], muted: false });
+        }
+        drop(refused);
     }
 
     pub fn published_data(&self) -> Vec<(String, String)> {
