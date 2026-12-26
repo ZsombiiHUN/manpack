@@ -127,3 +127,31 @@ fn bots_hear_each_other() {
     drop(listener);
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+#[test]
+fn failed_recording_does_not_end_the_session() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let config = Config { listen: "127.0.0.1:0".parse().unwrap(), ..Config::default() };
+    let (cert, key) = manpack_core::proto::generate_certificate().unwrap();
+    let server = runtime.block_on(async { Server::start(&config, cert, key) }).unwrap();
+    let folder = std::env::temp_dir().join(format!("manpack-record-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    // A missing parent makes the save fail even when the test runs as an administrator.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_manpack-headless"))
+        .current_dir(&folder)
+        .args([server.address().to_string(), "Recorder".into()])
+        .env_remove("MANPACK_PASSWORD")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"record\nstop missing/out.wav\nstate\nquit\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    runtime.block_on(server.stop());
+    std::fs::remove_dir_all(&folder).unwrap();
+    let answers = String::from_utf8_lossy(&output.stdout);
+    assert!(answers.contains("done record"), "{answers}");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(answers.contains("failed stop missing/out.wav") && answers.contains("done state"), "{answers}");
+}

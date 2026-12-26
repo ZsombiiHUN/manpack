@@ -228,7 +228,8 @@ impl Config {
     }
 
     fn check_channels(&self, channels: &[Channel], depth: usize) -> Result<(), Error> {
-        if depth > MAX_DEPTH {
+        // The deepest channels have an empty list below them, too
+        if depth > MAX_DEPTH && !channels.is_empty() {
             return Err(format!("channels can be at most {MAX_DEPTH} levels deep").into());
         }
         for channel in channels {
