@@ -112,8 +112,9 @@ impl JitterBuffer {
         }
         self.lateness = (transit - self.base).max(self.lateness - 0.05).min(MAX_DELAY_MS);
         self.newest = Some(self.newest.map_or(sequence, |n| n.max(sequence)));
-        if self.newest == Some(sequence) && self.stats == Stats::default() && self.packets.is_empty() {
-            self.next = sequence;
+        if self.stats.played == 0 {
+            // Until the first one is played, the start may still overtake what followed it
+            self.next = self.packets.first_key_value().map_or(sequence, |(&first, _)| first.min(sequence));
         }
         if sequence < self.next {
             self.stats.late += 1;

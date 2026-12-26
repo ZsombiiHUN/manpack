@@ -38,7 +38,8 @@ fn split_address(text: &str) -> Option<(String, Option<u16>)> {
     }
     let (host, port) = if let Some(rest) = text.strip_prefix('[') {
         let (host, after) = rest.split_once(']')?;
-        (host, after.strip_prefix(':'))
+        // Whatever else follows is a mistake, and must not lead to the usual port instead
+        (host, if after.is_empty() { None } else { Some(after.strip_prefix(':')?) })
     } else {
         match text.rsplit_once(':') {
             Some((host, port)) => (host, Some(port)),
@@ -440,7 +441,7 @@ mod tests {
         ok("::1", "::1", DEFAULT_PORT);
         ok("[::1]:5", "::1", 5);
         ok("[::1]", "::1", DEFAULT_PORT);
-        for bad in ["", ":5", "a:b", "a:70000", "a b", "[::1"] {
+        for bad in ["", ":5", "a:b", "a:70000", "a b", "[::1", "[::1]5"] {
             assert_eq!(parse_address(bad), None, "{bad}");
         }
     }

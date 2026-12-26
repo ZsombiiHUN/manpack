@@ -1,5 +1,6 @@
 //! Takes the sound of the user's own speakers out of the microphone, with WebRTC's echo canceller (AEC3).
 
+use crate::dsp::drop_senseless;
 use manpack_proto::{FRAME, SAMPLE_RATE};
 use sonora::config::{EchoCanceller, TransparentModeType};
 use sonora::{AudioProcessing, Config, StreamConfig};
@@ -34,6 +35,7 @@ impl EchoCancel {
 
     /// Cleans one block from the microphone. Finds the delay between speakers and microphone by itself.
     pub fn clean(&mut self, block: &mut [f32; FRAME]) {
+        drop_senseless(block);
         if self.processing.process_capture_f32(&[&block[..]], &mut [&mut self.out]).is_ok() {
             *block = self.out;
         }
