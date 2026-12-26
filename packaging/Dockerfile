@@ -9,10 +9,12 @@ FROM rust:1-trixie AS build
 WORKDIR /source
 COPY . .
 RUN cargo build --release --locked -p manpack-server && mkdir /data
+RUN python3 packaging/licences.py THIRD-PARTY-LICENSES.txt "$(rustc --print host-tuple)" manpack-server
 
 FROM gcr.io/distroless/cc-debian13:nonroot
 COPY --from=build /source/target/release/manpack-server /usr/bin/manpack-server
 COPY --from=build /source/LICENSE /usr/share/doc/manpack-server/LICENSE
+COPY --from=build /source/THIRD-PARTY-LICENSES.txt /usr/share/doc/manpack-server/THIRD-PARTY-LICENSES.txt
 COPY --from=build --chown=65532:65532 /data /data
 USER 65532:65532
 VOLUME /data

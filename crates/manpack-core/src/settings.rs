@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 use crate::hotkey::Binding;
 use crate::whisper::Whisper;
 use manpack_proto::Identity;

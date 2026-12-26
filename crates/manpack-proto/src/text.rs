@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Names, and text from people one cannot trust.
 
 use crate::MAX_NAME;

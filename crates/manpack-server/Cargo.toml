@@ -4,6 +4,8 @@ description = "Self-hosted Manpack voice server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+publish.workspace = true
 
 [dependencies]
 manpack-proto.workspace = true
@@ -17,7 +19,7 @@ toml.workspace = true
 [dev-dependencies]
 rustls.workspace = true
 
-# Made by `cargo deb -p manpack-server`
+# Made by `cargo deb -p manpack-server`, after packaging/licences.py has written the third file; see test.yml
 [package.metadata.deb]
 maintainer = "Manpack contributors <noreply@github.com>"
 section = "net"
@@ -26,6 +28,7 @@ maintainer-scripts = "../../packaging/linux/scripts"
 assets = [
     ["target/release/manpack-server", "usr/bin/", "755"],
     ["../../LICENSE", "usr/share/doc/manpack-server/LICENSE", "644"],
+    ["../../target/licences/THIRD-PARTY-LICENSES.txt", "usr/share/doc/manpack-server/", "644"],
 ]
 systemd-units = { unit-scripts = "../../packaging/linux", unit-name = "manpack-server", enable = true, start = true }
 

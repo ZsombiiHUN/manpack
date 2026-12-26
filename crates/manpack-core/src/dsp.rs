@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Microphone processing, limiting and resampling.
 
 use manpack_proto::{FRAME, SAMPLE_RATE};

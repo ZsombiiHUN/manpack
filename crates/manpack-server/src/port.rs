@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Makes the server reachable from the internet: asks the router, over `UPnP`, to pass the server's port on to this PC, and
 //! finds out under which address others can join.
 
@@ -293,8 +294,8 @@ mod tests {
             ("100.63.255.255", true),
             ("100.64.0.1", false),
             ("100.127.255.255", false),
-            ("192.168.1.124", false),
-            ("10.110.103.181", false),
+            ("192.168.0.1", false),
+            ("10.0.0.1", false),
             ("172.16.0.1", false),
             ("169.254.1.1", false),
             ("0.0.0.0", false),

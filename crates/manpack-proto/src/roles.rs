@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Who may do what on a server.
 
 use crate::ServerInfo;

@@ -1,6 +1,7 @@
 # Security
 
-Found a hole? Please report it privately under **Security, Report a vulnerability** on GitHub, not as an issue.
+Found a hole? Please report it privately under [Security, Report a vulnerability](https://github.com/ZsombiiHUN/manpack/security/advisories/new)
+on GitHub, not as an issue. Say what an attacker needs, and how to see the problem. Only the newest version gets fixes.
 
 ## Standards
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! What the server says to whoever runs it
 
 use manpack_proto::unix_time;

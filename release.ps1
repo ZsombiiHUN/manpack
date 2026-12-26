@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 # Builds a release: installer, update files and the server, all in target\releases.
 #
 #   .\release.ps1 -Linux <folder>
@@ -26,21 +27,10 @@ if (Test-Path $staging) { Remove-Item -Recurse -Force $staging }
 New-Item -ItemType Directory -Force "$staging\app", "$staging\server", $out, (Split-Path $Key) | Out-Null
 
 # The licences of everything inside the programs
-$packages = (cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc | Out-String |
-    ConvertFrom-Json).packages | Where-Object source | Sort-Object name, version
-$text = New-Object Text.StringBuilder
-foreach ($package in $packages) {
-    [void]$text.AppendLine(('=' * 80)).AppendLine("$($package.name) $($package.version)  $($package.license)")
-    [void]$text.AppendLine($package.repository)
-    $folder = Split-Path $package.manifest_path
-    foreach ($file in Get-ChildItem $folder -File | Where-Object Name -Match '^(LICEN[SC]E|COPYING|NOTICE)') {
-        [void]$text.AppendLine().AppendLine([IO.File]::ReadAllText($file.FullName))
-    }
-}
-foreach ($folder in "$staging\app", "$staging\server") {
-    [IO.File]::WriteAllText("$folder\THIRD-PARTY-LICENSES.txt", $text.ToString())
-    Copy-Item LICENSE "$folder\LICENSE.txt"
-}
+$windows = 'x86_64-pc-windows-msvc'
+Invoke-Tool python @('packaging\licences.py', "$staging\app\THIRD-PARTY-LICENSES.txt", $windows, 'manpack')
+Invoke-Tool python @('packaging\licences.py', "$staging\server\THIRD-PARTY-LICENSES.txt", $windows, 'manpack-server', 'manpack-headless')
+foreach ($folder in "$staging\app", "$staging\server") { Copy-Item LICENSE "$folder\LICENSE.txt" }
 Copy-Item target\release\manpack.exe "$staging\app"
 Copy-Item target\release\manpack-server.exe, target\release\manpack-headless.exe "$staging\server"
 Compress-Archive "$staging\server\*" "$out\manpack-server-$version-windows.zip" -Force

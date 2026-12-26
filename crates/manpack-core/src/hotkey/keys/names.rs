@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 /// For keys that this system has a number for and Windows does not
 pub const OTHERS: u16 = 0x200;
 

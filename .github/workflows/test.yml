@@ -1,11 +1,9 @@
-# GitHub's computers cost money while the repository is private: a minute on Windows counts as 2, one on a Mac as 10.
-# So pull requests get the Linux tests and the look at the dependencies, about 10 minutes. The same Linux tests after a
-# merge leave a cache behind, without which every new pull request takes 20 minutes longer.
+# While the repository is public, everything runs on every pull request, for free.
 #
-# The rest, about 200 minutes with everything, has to be started: Actions, Test, Run workflow, or
+# While it is private, a minute on Windows counts as 2 and one on a Mac as 10. Pull requests then get only the Linux tests
+# and the look at the dependencies, and the rest has to be started by hand: Actions, Test, Run workflow, or
 #   gh workflow run test.yml --ref <branch> -f what=windows
-# Do that before a release, and when a change is about Windows, the Mac or the packages. Pull requests skip those jobs,
-# which counts as passed for the rules of the main branch.
+# Do that before a release. Skipped jobs count as passed for the rules of the main branch.
 name: Test
 on:
   push:
@@ -24,7 +22,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   check:
-    if: github.event_name == 'workflow_dispatch' && contains(fromJSON('["everything", "windows"]'), inputs.what)
+    if: contains(fromJSON('["everything", "windows"]'), inputs.what) || github.event_name != 'workflow_dispatch' && !github.event.repository.private
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -38,7 +36,7 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
   test:
-    if: github.event_name == 'workflow_dispatch' && contains(fromJSON('["everything", "windows"]'), inputs.what)
+    if: contains(fromJSON('["everything", "windows"]'), inputs.what) || github.event_name != 'workflow_dispatch' && !github.event.repository.private
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -114,7 +112,7 @@ jobs:
           sudo "$test" a_joystick --ignored
   # Voice without radio mods: Bohemia's Arma for the Mac cannot load them
   mac:
-    if: github.event_name == 'workflow_dispatch' && contains(fromJSON('["everything", "mac"]'), inputs.what)
+    if: contains(fromJSON('["everything", "mac"]'), inputs.what) || github.event_name != 'workflow_dispatch' && !github.event.repository.private
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -132,7 +130,7 @@ jobs:
         if: ${{ !cancelled() }}
   # As people install it on Linux: starts, opens its window and takes a clicked invite. Built on an old system, see above.
   linux-app:
-    if: github.event_name == 'workflow_dispatch' && contains(fromJSON('["everything", "packages"]'), inputs.what)
+    if: contains(fromJSON('["everything", "packages"]'), inputs.what) || github.event_name != 'workflow_dispatch' && !github.event.repository.private
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     steps:
@@ -165,7 +163,7 @@ jobs:
   # Two jobs and no matrix: when a matrix is skipped, GitHub does not report the names that the main branch asks for.
   linux-package:
     name: linux-package (ubuntu-22.04, x64)
-    if: github.event_name == 'workflow_dispatch' && contains(fromJSON('["everything", "packages"]'), inputs.what)
+    if: contains(fromJSON('["everything", "packages"]'), inputs.what) || github.event_name != 'workflow_dispatch' && !github.event.repository.private
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     env:
@@ -174,6 +172,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup update stable --no-self-update && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: python3 packaging/licences.py target/licences/THIRD-PARTY-LICENSES.txt "$(rustc --print host-tuple)" manpack-server
       - run: cargo install cargo-deb --version 3.7.0 --locked && cargo deb -p manpack-server --locked -o target/package/
       - name: Install, run, crash, remove
         run: |
@@ -199,14 +198,14 @@ jobs:
           path: target/package/*.deb
   linux-package-arm:
     name: linux-package (ubuntu-22.04-arm, arm64)
-    if: github.event_name == 'workflow_dispatch' && contains(fromJSON('["everything", "packages"]'), inputs.what)
+    if: contains(fromJSON('["everything", "packages"]'), inputs.what) || github.event_name != 'workflow_dispatch' && !github.event.repository.private
     runs-on: ubuntu-22.04-arm
     timeout-minutes: 30
     env:
       PACKAGE: manpack-server-linux-arm64
     steps: *package
   container:
-    if: github.event_name == 'workflow_dispatch' && contains(fromJSON('["everything", "packages"]'), inputs.what)
+    if: contains(fromJSON('["everything", "packages"]'), inputs.what) || github.event_name != 'workflow_dispatch' && !github.event.repository.private
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -222,7 +221,8 @@ jobs:
           docker compose -f packaging/compose.yaml down
           docker compose -f packaging/compose.yaml up -d
           sleep 3
-          after=$(look | grep Fingerprint)
+          # Without the time in front
+          after=$(look | grep -o 'Fingerprint.*')
           docker compose -f packaging/compose.yaml restart
           sleep 3
           test "$(look | grep -c "$after")" = 2

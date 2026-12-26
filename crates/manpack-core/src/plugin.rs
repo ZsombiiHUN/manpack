@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Loads plugins and carries calls between them and Manpack.
 
 mod host;

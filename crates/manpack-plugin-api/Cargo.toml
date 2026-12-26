@@ -4,6 +4,8 @@ description = "Manpack's plugin interface: a C header and the same types for Rus
 version.workspace = true
 edition.workspace = true
 license = "MIT"
+repository.workspace = true
+publish.workspace = true
 
 [lints]
 workspace = true

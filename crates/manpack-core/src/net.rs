@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! The connection to a server: login, reconnecting, and applying what the server says to the model.
 
 use crate::crypto::VoiceCrypto;

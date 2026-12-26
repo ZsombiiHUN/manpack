@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! For people with rights: the server's settings, its roles, who has them, and who is banned.
 
 use crate::theme::{self, bold, dim};

@@ -1,0 +1,53 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what should happen instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we see it ourselves?
+      placeholder: |
+        1. Join a server
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Manpack version or commit
+      description: The app shows its version under Settings, About.
+    validations:
+      required: true
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part?
+      options: [App, Server, Plugin API, manpack-headless, Not sure]
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: On which system?
+      options: [Windows 11, Windows 10, Linux, Linux with Arma 3 in Proton, Steam Deck, macOS, Container]
+    validations:
+      required: true
+  - type: input
+    id: plugins
+    attributes:
+      label: Plugins and game
+      description: Which plugins are switched on, and does it also happen without them?
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: >-
+        App: Settings, About, "Copy the log". Look through it first: it can contain names and addresses.
+        Never post an invite link, an admin key, or a .der or .key file.
+      render: text

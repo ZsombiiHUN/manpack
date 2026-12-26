@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Everything that reads bytes from strangers, fed with millions of damaged and made-up ones. Nothing may panic, and
 //! nothing that was changed may pass for genuine.
 #![allow(clippy::unwrap_used, clippy::panic, reason = "a test or tool may fail loudly")]

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Asks macOS what is held. For keys in other programs' windows it wants the user's permission, "Input Monitoring".
 
 use super::names::{self, OTHERS};

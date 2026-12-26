@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Keeps one internet connection from using up what is there for everybody.
 
 use crate::bans::household;

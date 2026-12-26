@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Takes the sound of the user's own speakers out of the microphone, with WebRTC's echo canceller (AEC3).
 
 use crate::dsp::drop_senseless;

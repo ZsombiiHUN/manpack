@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Scores the microphone chain: `mic_lab speech.wav` (48 kHz, 16-bit, mono, 44-byte header).
 //! Mixes noises into the speech and compares levels in pauses and in words, before and after.
 #![allow(clippy::unwrap_used, clippy::panic, reason = "a test or tool may fail loudly")]

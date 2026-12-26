@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Keys for end-to-end encrypted voice on one connection. See `manpack_proto::e2e` for the method.
 
 use crate::jitter::Frame;

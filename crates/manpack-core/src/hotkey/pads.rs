@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Joysticks, throttles, pedals and gamepads. On Windows through Raw Input, the one interface that has no limit of 32
 //! buttons and also reports them while another program has the focus. On Linux straight from the kernel, which lets
 //! whoever sits at the PC read controllers, though not keyboards.

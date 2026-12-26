@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 use crate::{Hello, VoiceKey};
 use argon2::{Algorithm, Argon2, Params, Version};
 use aws_lc_rs::hmac;

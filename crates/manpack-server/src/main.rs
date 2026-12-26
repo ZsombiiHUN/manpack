@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 use manpack_proto::{Invite, spaced};
 use manpack_server::port::{Reach, keep_open};
 use manpack_server::{Config, Error, Server, load_certificate, log};

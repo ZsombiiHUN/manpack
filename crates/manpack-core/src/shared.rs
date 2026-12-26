@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! State shared by the window, the network, the audio thread and the plugins.
 
 use crate::crypto::VoiceCrypto;

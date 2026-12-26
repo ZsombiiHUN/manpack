@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Invites that somebody clicks, and one window for each user.
 //!
 //! The system starts Manpack with the link from any web page, so it is untrusted: it counts only as the one and only

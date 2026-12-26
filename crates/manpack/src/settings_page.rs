@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 use crate::theme::{self, bold, dim};
 use crate::updates::{State, Updates};
 use crate::widgets::{choice, field, group, icon_button, level_meter, line, role_icon, switch};

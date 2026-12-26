@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 use manpack_proto::ClientMessage;
 use std::time::{Duration, Instant};
 

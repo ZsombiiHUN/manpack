@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Keys that work while the game has the focus: from the keyboard, the mouse, joysticks and other controllers. Reads
 //! states only; it sees no typed text and installs no hook.
 

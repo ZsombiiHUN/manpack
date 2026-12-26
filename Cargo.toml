@@ -6,6 +6,9 @@ members = ["crates/*"]
 version = "0.3.0"
 edition = "2024"
 license = "MPL-2.0"
+repository = "https://github.com/ZsombiiHUN/manpack"
+# Not on crates.io
+publish = false
 
 [workspace.dependencies]
 manpack-proto = { path = "crates/manpack-proto" }

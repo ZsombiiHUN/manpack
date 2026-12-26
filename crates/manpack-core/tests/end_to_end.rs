@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Real server, real connections, real codec; only the audio devices are simulated.
 #![allow(clippy::unwrap_used, clippy::panic, reason = "a test or tool may fail loudly")]
 

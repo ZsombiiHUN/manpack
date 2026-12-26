@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* Uses every part of the plugin API and reports through the log. */
 #include "manpack_plugin.h"
 #include <stdio.h>

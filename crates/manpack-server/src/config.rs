@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 use manpack_proto::{
     MAX_CHANNELS, MAX_DEPTH, MAX_NAME, MAX_ROLES, MAX_TOPIC, MAX_WELCOME, PasswordKey, ROLE_ICONS, Rights,
 };

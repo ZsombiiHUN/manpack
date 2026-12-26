@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 use crate::links::Request;
 use crate::server_page::{self, ServerPage, role_choice};
 use crate::settings_page::SettingsPage;

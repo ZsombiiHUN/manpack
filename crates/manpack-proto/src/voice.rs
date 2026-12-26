@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 use crate::{ClientId, MAX_VOICE, WHISPERS};
 
 const LAST: u8 = 1;

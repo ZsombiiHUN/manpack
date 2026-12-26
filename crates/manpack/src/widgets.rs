@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! The few controls egui does not have the way we want them.
 
 use crate::theme;

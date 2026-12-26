@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Turns packets that arrive irregularly into a steady 10 ms stream.
 //!
 //! Every packet has a planned playout time: when it would arrive on the fastest path seen lately, plus a

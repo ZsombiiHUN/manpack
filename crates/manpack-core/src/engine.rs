@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Everything between the devices and the network, in 10 ms steps. Knows neither, so tests can drive it.
 
 use crate::cue::Cue;

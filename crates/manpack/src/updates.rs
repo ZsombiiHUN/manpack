@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Finds and downloads new versions in the background, and installs one when the user says so or at the next start.
 //!
 //! Velopack does the installing. It trusts whoever controls the download address, so on top of that the list of

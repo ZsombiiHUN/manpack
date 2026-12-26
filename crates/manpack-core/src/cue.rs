@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Short sounds that tell what happened, for people who look at a game and not at our window. Made here, not recorded.
 
 use crate::dsp::db_to_gain;
