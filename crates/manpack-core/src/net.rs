@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! The connection to a server: login, reconnecting, and applying what the server says to the model.
 
 use crate::crypto::VoiceCrypto;
@@ -60,6 +61,7 @@ pub async fn run(shared: Arc<Shared>, identity: Arc<Identity>, address: String, 
     let mut was_online = false;
     let mut wait = 1;
     let mut lost = None;
+    shared.forget_home();
     loop {
         shared.change_model(|m| {
             m.connection = Connection::Connecting { address: address.clone(), lost: lost.clone() };
@@ -220,6 +222,10 @@ async fn login(
                 crypto: crypto.clone(),
             };
             shared.set_link(Some(link));
+            // Before our status: when we are away, the server then knows where to bring us back to
+            if let Some(info) = clients.iter().find(|info| info.id == you) {
+                shared.go_home(&channels, info.channel);
+            }
             shared.send_status();
             for (plugin, value) in shared.published_data() {
                 shared.send(ClientMessage::SetData { plugin, value });
@@ -379,6 +385,7 @@ async fn apply(shared: &Shared, crypto: &VoiceCrypto, message: ServerMessage) {
                 .change_model(|m| m.clients.get_mut(&client).map(|c| std::mem::replace(&mut c.info.channel, channel)));
             let here = own_channel();
             if client == shared.with_model(|m| m.own_id) {
+                shared.remember_home();
                 crypto.enter(shared, &shared.with_model(super::shared::Model::others_in_own_channel)).await;
             } else if here == Some(channel) {
                 shared.cue(Cue::Joined);

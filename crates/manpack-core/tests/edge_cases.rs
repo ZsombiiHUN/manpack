@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Boundary checks that don't need audio hardware or an external server.
 #![allow(clippy::unwrap_used, clippy::panic, reason = "a test may fail loudly")]
 

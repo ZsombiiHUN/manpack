@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Runs the Windows version of Manpack next to Arma 3 in Proton, on Linux and the Steam Deck.
 #
 # Radio mods are Windows programs there, and talk to their voice app through Windows itself. So the voice app must live

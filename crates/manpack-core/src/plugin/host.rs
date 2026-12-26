@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! The functions that plugins call.
 //!
 //! SAFETY for this whole file: plugins pass the host pointer they were given, and buffers and strings as the header

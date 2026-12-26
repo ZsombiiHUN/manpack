@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Keeps passwords in the settings file unreadable to anybody but this Windows user on this PC. Elsewhere only the
 //! file's rights protect them, as is usual there for keys.
 

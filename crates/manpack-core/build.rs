@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Tells the tests for which system they compile a plugin.
 
 fn main() {

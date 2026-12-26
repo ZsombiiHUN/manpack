@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! End-to-end encryption of voice: the server relays it, but only the people in the talker's channel can hear it.
 //!
 //! - Every connection has a fresh X25519 key pair, signed with the user's identity ([`VoiceKey`]). A server

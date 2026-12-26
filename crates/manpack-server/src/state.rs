@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Who is where on the server, who hears whom, and who knows what. What people with rights may change is in
 //! [`mod@crate::manage`].
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Scores echo cancellation with real speech: `echo_lab speech.wav` (48 kHz, 16-bit, mono, 44-byte header).
 //! One half of the recording comes from the speakers in a simulated room, the other half is the user.
 #![allow(clippy::unwrap_used, clippy::panic, reason = "a test or tool may fail loudly")]

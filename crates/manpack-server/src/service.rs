@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! The server as a Windows service: it starts with the PC, before anybody logs on, and again if it should ever fail.
 //!
 //! It runs as an account of its own that may do nothing but write into its folder. The program is copied to where only

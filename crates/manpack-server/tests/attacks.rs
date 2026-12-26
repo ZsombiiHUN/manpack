@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! What a hostile client may try against the server and against the people on it. Attackers come from 127.0.0.1,
 //! everybody else from 127.0.0.2, as if they were two households.
 #![allow(clippy::unwrap_used, clippy::panic, reason = "a test or tool may fail loudly")]

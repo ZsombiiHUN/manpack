@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! What only people with rights may do. Everything here first asks whether they may.
 
 use crate::bans::{Ban, household};

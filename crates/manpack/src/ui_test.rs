@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Clicks through the whole app without a window, a microphone or speakers, but with a real server.
 //! With `MANPACK_SHOTS=<folder>`, it also saves a picture of every page there.
 #![allow(clippy::unwrap_used, clippy::panic, reason = "a test may fail loudly")]

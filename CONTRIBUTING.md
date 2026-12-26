@@ -1,0 +1,61 @@
+# Contributing
+
+Bug reports, ideas and pull requests are welcome. Please keep to the [Code of Conduct](.github/CODE_OF_CONDUCT.md).
+Report security holes [privately](https://github.com/ZsombiiHUN/manpack/security/advisories/new), not as an issue.
+
+## Reporting a bug
+
+[Open an issue](https://github.com/ZsombiiHUN/manpack/issues/new/choose) and fill in the form. The app's log is under
+Settings, About, "Copy the log". Look through it first: it can contain names and addresses. Never post an invite link, a
+`.der` or a `.key` file.
+
+## Pull requests
+
+1. For anything bigger than a small fix, open an issue first, so we agree on the way before you spend time on it.
+2. Branch off `main`, for example `fix/jitter-after-gap`.
+3. Add a test that fails without your change, where that is possible.
+4. Say what you tested and what you did not, above all with real microphones, real games and on which system.
+
+Every pull request must pass the checks on GitHub. Locally these are:
+
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets --locked -- -D warnings
+    cargo test --workspace --locked
+    cargo deny check
+
+The tests need no microphone and open no window. Some measure milliseconds and fail while the PC is busy; run those
+alone before you believe them:
+
+    cargo test --test end_to_end -- --test-threads 1 loss_and_jitter delay_through channel_rules
+
+## Things to know
+
+- **What strangers send** is read in `manpack-proto` and `manpack-server`. Nothing there may panic, use unlimited memory
+  or trust a client. New messages belong in `tests/hostile_bytes.rs`, new rights in `tests/rights.rs`.
+- **Standards:** where an RFC exists, Manpack follows it. [SECURITY.md](SECURITY.md) lists them.
+- **The protocol** has a version number in `manpack-proto`. Raise it when old and new programs no longer understand each
+  other, and say so in the pull request.
+- **The plugin header** is used by programs we do not build. Adding to it is fine; changing what is there needs an issue.
+- **New dependencies** must have a licence that is allowed in `deny.toml`.
+
+## Trying things out alone
+
+They need a 48 kHz, 16-bit mono WAV file with speech.
+
+| Command | What it does |
+|---|---|
+| `cargo run --example bots -- 127.0.0.1 speech.wav 3` | adds three talking bots to a server |
+| `cargo run --example mic_lab -- speech.wav` | scores the microphone processing |
+| `cargo run --example echo_lab -- speech.wav` | scores the echo cancellation |
+
+On Windows, `MANPACK_SHOTS=<folder> cargo test -p manpack ui_test` in Git Bash saves a picture of every page of the app.
+
+## Releases
+
+`release.ps1` builds the installer, the update files and the server on Windows. It needs Python and the .NET SDK, and the
+key that signs updates, which only the maintainer has.
+
+## Licence
+
+Your contribution is licensed under the [MPL-2.0](LICENSE) like the rest, and under MIT in `crates/manpack-plugin-api`
+and `examples/tone-plugin`. New source files start with an `SPDX-License-Identifier` line.

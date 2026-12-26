@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Flat, dark, and quiet: colour only where something is happening.
 
 use eframe::egui::{

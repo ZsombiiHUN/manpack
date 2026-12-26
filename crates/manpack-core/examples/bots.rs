@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Company for testing alone: `bots <server> <speech.wav> [count]` (48 kHz, 16-bit, mono).
 //! Each bot repeats the recording, taking turns.
 #![allow(clippy::unwrap_used, clippy::panic, reason = "a test or tool may fail loudly")]

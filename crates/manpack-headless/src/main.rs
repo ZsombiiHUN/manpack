@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Manpack without a window or audio devices: for bots that announce, answer or play something, and for testing
 //! plugins. Whoever starts it writes one command per line to its standard input and reads from its standard output.
 #![allow(clippy::unwrap_used, clippy::panic, reason = "it may fail loudly, whoever started it sees why")]

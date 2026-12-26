@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 use crate::text::tidy;
 use crate::{
     MAX_CHANNELS, MAX_NAME, MAX_REASON, MAX_ROLES, MAX_TOPIC, MAX_WELCOME, PasswordKey, RoleId, RoleInfo, VoiceKey, uid,

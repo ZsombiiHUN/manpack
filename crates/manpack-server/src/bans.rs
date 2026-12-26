@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Who may not come in, kept in `manpack-bans.toml` next to the settings.
 
 use crate::Error;

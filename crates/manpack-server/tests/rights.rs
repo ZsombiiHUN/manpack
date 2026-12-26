@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Roles, whispers and hidden channels: what works, and what people may try to get around them.
 #![allow(clippy::unwrap_used, clippy::panic, reason = "a test or tool may fail loudly")]
 

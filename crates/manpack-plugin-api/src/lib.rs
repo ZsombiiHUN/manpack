@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Rust mirror of `include/manpack_plugin.h`, which holds the documentation.
 //! A test in manpack-core compiles a C plugin against the header and checks that both agree.
 

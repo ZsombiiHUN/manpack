@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! `SFrame` (RFC 9605) with the cipher suite `AES_256_GCM_SHA512_128`.
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};

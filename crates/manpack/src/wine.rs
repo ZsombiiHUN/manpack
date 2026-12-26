@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! What must be different when the Windows version runs on Linux, next to a game in Proton.
 
 use eframe::CreationContext;

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Clients made of nothing but the protocol, so that they can do what the app never would.
 #![allow(dead_code, reason = "not every test uses everything")]
 

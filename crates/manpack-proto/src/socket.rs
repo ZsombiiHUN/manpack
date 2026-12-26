@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! QUIC over UDP, also where the system lacks the newer socket options.
 //!
 //! Quinn's own socket insists on options that Wine and Proton do not all have, and players on Linux run the Windows

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Manpack wire protocol.
 //!
 //! One QUIC connection per client. The client opens a single bidirectional stream for control

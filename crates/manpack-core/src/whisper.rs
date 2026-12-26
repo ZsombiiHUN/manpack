@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Talking to chosen people wherever they are on the server.
 
 use crate::hotkey::Binding;

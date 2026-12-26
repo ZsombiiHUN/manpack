@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Two bots as somebody else's program would use them: through their standard input and output.
 #![allow(clippy::unwrap_used, clippy::panic, reason = "a test may fail loudly")]
 

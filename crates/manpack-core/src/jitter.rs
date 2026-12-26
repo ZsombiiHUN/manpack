@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Turns packets that arrive irregularly into a steady 10 ms stream.
 //!
 //! Every packet has a planned playout time: when it would arrive on the fastest path seen lately, plus a
@@ -17,6 +18,10 @@ const MAX_PACKETS: usize = 100;
 /// How long the delay must be too long before a frame is squeezed out, and how much too long.
 const SHRINK_AFTER: u32 = 20;
 const SHRINK_MS: f64 = 15.0;
+/// After so many packets in a row that all took this much longer than the fastest, the talker's clock has jumped, for
+/// example because their microphone stood still for a moment.
+const JUMP_AFTER: u32 = 50;
+const JUMP_MS: f64 = 100.0;
 
 /// One 10 ms Opus frame, decrypted.
 #[derive(Clone, Debug, PartialEq)]
@@ -61,6 +66,8 @@ pub struct JitterBuffer {
     /// Arrival time minus send time of the fastest recent packet.
     base: f64,
     lateness: f64,
+    /// Slow packets in a row (`JUMP_MS`), and the transit time of the fastest of them
+    slow: (u32, f64),
     long_for: u32,
     pub stats: Stats,
 }
@@ -109,6 +116,18 @@ impl JitterBuffer {
                 self.base = transit;
                 self.lateness = 0.0;
             }
+        }
+        // `base` follows a jump far too slowly by itself, and until then frames would be squeezed out all the time
+        if transit - self.base > JUMP_MS {
+            let (count, fastest) = self.slow;
+            self.slow = (count + 1, if count == 0 { transit } else { transit.min(fastest) });
+            if self.slow.0 >= JUMP_AFTER {
+                self.base = self.slow.1;
+                self.lateness = 0.0;
+                self.slow.0 = 0;
+            }
+        } else {
+            self.slow.0 = 0;
         }
         self.lateness = (transit - self.base).max(self.lateness - 0.05).min(MAX_DELAY_MS);
         self.newest = Some(self.newest.map_or(sequence, |n| n.max(sequence)));
@@ -298,6 +317,36 @@ mod tests {
         // Everything sent during a 200 ms outage arrives at its end
         let r = run(0, 6000, |n| Some(if (500..520).contains(&n) { 20.0 + f64::from(520 - n) * 10.0 } else { 20.0 }));
         assert!(r.end_delay < 60.0, "{}", r.end_delay);
+    }
+
+    #[test]
+    fn a_jump_of_the_talkers_clock_is_forgotten_soon() {
+        // Their microphone stands still for a while, and the numbering with it
+        for jump in [90.0, 150.0, 240.0, 300.0, 600.0, 940.0] {
+            let mut seed = 5;
+            let mut late = 0;
+            let mut buffer = JitterBuffer::default();
+            let mut arrivals: Vec<_> = (0..3000u32)
+                .map(|n| {
+                    let still = if n < 500 { 0.0 } else { jump };
+                    (f64::from(n) * 10.0 + still + 20.0 + 40.0 * noise(&mut seed), n)
+                })
+                .collect();
+            arrivals.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut arrivals = arrivals.into_iter().peekable();
+            for tick in 0..3000 {
+                let now = f64::from(tick) * 10.0;
+                while let Some((at, n)) = arrivals.next_if(|a| a.0 <= now) {
+                    buffer.push(packet(n), at);
+                }
+                if tick == 750 {
+                    late = buffer.stats.lost + buffer.stats.late;
+                }
+                buffer.pull(now);
+            }
+            let bad = buffer.stats.lost + buffer.stats.late - late;
+            assert!(bad < 30, "{bad} disturbed long after a jump of {jump} ms");
+        }
     }
 
     #[test]

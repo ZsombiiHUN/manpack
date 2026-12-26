@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Congestion control for voice.
 //!
 //! Ordinary control takes every lost packet for a full network and slows down. On a radio link or a bad

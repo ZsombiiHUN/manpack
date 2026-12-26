@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 use super::{can_be_chosen, is_modifier};
 use std::time::Duration;
 use windows_sys::Win32::System::SystemInformation::GetTickCount;

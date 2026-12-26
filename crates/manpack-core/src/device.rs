@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Microphone and speakers. One thread runs the engine; the system's audio callbacks only move samples
 //! through lock-free rings.
 

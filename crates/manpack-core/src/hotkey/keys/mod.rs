@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! The keyboard and the mouse, whatever window has the focus.
 //!
 //! Every system numbers its keys differently. Settings always hold Windows' virtual key codes, so that the default key

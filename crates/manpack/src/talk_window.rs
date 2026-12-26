@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! A small window that stays in front of others and shows who talks. An ordinary window, not an overlay inside the game:
 //! that would have to change the game's own program, which anti-cheat software takes for an attack.
 

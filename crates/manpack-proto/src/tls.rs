@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! TLS 1.3 (RFC 9846) inside QUIC (RFC 9001), without certificate authorities: servers use a self-signed certificate
 //! and clients remember its fingerprint per address, like SSH.
 //!

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! 40 clients in one channel, 5 of them talking at once. For larger measurements, with `--release`:
 //! `MANPACK_LOAD="200` 10" (clients, talkers). To see what the server alone costs, start `manpack-server` separately and
 //! give its address in `MANPACK_SERVER`.

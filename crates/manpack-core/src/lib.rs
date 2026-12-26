@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! The Manpack client without its window.
 
 mod crypto;

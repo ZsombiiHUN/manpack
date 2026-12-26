@@ -4,6 +4,8 @@ description = "Manpack without a window or audio devices, for bots and tests"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+publish.workspace = true
 
 [dependencies]
 manpack-core.workspace = true

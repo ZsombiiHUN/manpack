@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Invite links (RFC 3986): everything needed to join a server, in one line that can be sent to somebody.
 //!
 //! `manpack://voice.example.com:24800?password=...&fingerprint=...`

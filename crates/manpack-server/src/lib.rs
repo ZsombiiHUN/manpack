@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! The Manpack server: tracks who is in which channel and relays voice and plugin messages there.
 //! It never decodes voice.
 

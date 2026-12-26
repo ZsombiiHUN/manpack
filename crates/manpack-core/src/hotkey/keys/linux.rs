@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Asks the X server what is held. That needs no special rights, and through `XWayland` it also works in a Wayland
 //! session, as long as the window with the focus is an X window: games are, also in Proton, and so is Manpack's own.
 //! While a true Wayland window has the focus, the compositor tells nobody else about keys.

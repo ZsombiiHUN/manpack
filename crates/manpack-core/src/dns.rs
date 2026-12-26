@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Finds a server by its domain alone: an SRV record (RFC 2782) `_manpack._udp.example.com` says on which machine and
 //! port it runs. A false answer gains an attacker nothing, since the server's fingerprint is remembered by the name the
 //! user entered.
