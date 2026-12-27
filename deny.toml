@@ -1,12 +1,18 @@
 # Checked by `cargo deny check`: known security holes, licences and where the code comes from.
 
 [graph]
-targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-apple-darwin"]
+targets = [
+    "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin",
+]
 
 [advisories]
-# All in zip 8, which velopack still needs. They are about unpacking hostile archives; the updater opens only
-# packages whose checksum we signed, and never calls the extract functions. Remove when velopack moves to a newer zip.
+# Also in libraries that other libraries bring along
+unmaintained = "all"
+unsound = "all"
+# Each of these is in osv-scanner.toml too, for the scan on GitHub
 ignore = [
+    # All in zip 8, which velopack still needs. They are about unpacking hostile archives; the updater opens only
+    # packages whose checksum we signed, and never calls the extract functions. Velopack's next version has zip 9.
     "RUSTSEC-2026-0367",
     "RUSTSEC-2026-0368",
     "RUSTSEC-2026-0369",
@@ -15,6 +21,15 @@ ignore = [
     "RUSTSEC-2026-0546",
     "RUSTSEC-2026-0547",
     "RUSTSEC-2026-0548",
+    # No known holes, only nobody who looks after them:
+    # derivative, used by velopack while it is built
+    "RUSTSEC-2024-0388",
+    # zvariant, zvariant_derive and zbus_names: screen readers on Linux, through accesskit
+    "RUSTSEC-2026-0370",
+    "RUSTSEC-2026-0371",
+    "RUSTSEC-2026-0372",
+    # ttf-parser: writes the title of the window under Wayland, through winit
+    "RUSTSEC-2026-0192",
 ]
 
 [licenses]
