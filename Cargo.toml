@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# Needs an unstable compiler
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.3.1"
@@ -23,6 +25,7 @@ toml = "1"
 
 # CI turns every warning into an error
 [workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 missing_debug_implementations = "allow"
 unsafe_op_in_unsafe_fn = "deny"
 unused_qualifications = "warn"

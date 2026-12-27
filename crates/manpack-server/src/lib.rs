@@ -8,6 +8,8 @@
 
 mod bans;
 mod config;
+#[cfg(any(test, fuzzing))]
+pub mod fuzz;
 mod limit;
 mod manage;
 mod output;

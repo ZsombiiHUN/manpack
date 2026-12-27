@@ -583,7 +583,7 @@ impl State {
     /// Passes on voice secrets, which only their receivers can read.
     pub fn share_secrets(&self, from: ClientId, stream: u8, secrets: Vec<(ClientId, Vec<u8>)>) {
         let Some(talker) = self.members.get(&from) else { return };
-        for (id, secret) in secrets {
+        for (id, secret) in secrets.into_iter().filter(|(id, _)| *id != from) {
             let Some(member) = self.members.get(&id) else { continue };
             let meant = match stream {
                 0 => member.info.channel == talker.info.channel,

@@ -499,7 +499,7 @@ impl State {
             .collect()
     }
 
-    fn config(&self) -> Config {
+    pub fn config(&self) -> Config {
         let (password, password_key) = written(&self.password);
         let names = |rights: Rights| {
             Rights::NAMED.iter().filter(|(_, r)| rights.has(*r)).map(|(name, _)| (*name).to_owned()).collect()

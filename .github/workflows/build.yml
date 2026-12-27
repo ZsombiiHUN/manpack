@@ -34,6 +34,8 @@ jobs:
           Get-Content out.txt | Select-String -NotMatch 'manpack://|key'
           if ($server.HasExited) { throw 'it stopped' }
           Stop-Process -Id $server.Id
+      - name: The installer installs, the app opens its window, and nothing is left after removing it
+        run: ./packaging/try-installer.ps1
       - run: python packaging/sbom.py app.cdx.json x86_64-pc-windows-msvc manpack
       - run: python packaging/sbom.py server.cdx.json x86_64-pc-windows-msvc manpack-server
       - run: python packaging/sbom.py headless.cdx.json x86_64-pc-windows-msvc manpack-headless
