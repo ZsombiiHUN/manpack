@@ -33,6 +33,10 @@ id = "RUSTSEC-2026-0548"
 reason = "zip 8 through velopack: only opens packages whose checksum we signed, and never extracts with it"
 
 [[IgnoredVulns]]
+id = "RUSTSEC-2026-0724"
+reason = "zbus 5 through accesskit: a program of the same user could cut off the screen reader; no fixed version fits yet"
+
+[[IgnoredVulns]]
 id = "RUSTSEC-2024-0388"
 reason = "derivative is unmaintained, without a known hole; velopack needs it"
 
