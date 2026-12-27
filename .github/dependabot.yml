@@ -4,10 +4,16 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    # A stolen account is usually noticed within days
+    cooldown:
+      default-days: 7
   - package-ecosystem: cargo
     directory: /
     schedule:
       interval: monthly
+    # A stolen account is usually noticed within days
+    cooldown:
+      default-days: 7
     groups:
       compatible:
         update-types: [minor, patch]

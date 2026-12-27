@@ -52,8 +52,17 @@ On Windows, `MANPACK_SHOTS=<folder> cargo test -p manpack ui_test` in Git Bash s
 
 ## Releases
 
-`release.ps1` builds the installer, the update files and the server on Windows. It needs Python and the .NET SDK, and the
-key that signs updates, which only the maintainer has.
+GitHub builds releases, and the maintainer signs them. The key for that never goes to GitHub, so nobody who gets into the
+account there can send an update to installed copies.
+
+1. In a pull request, raise the version in `Cargo.toml` and describe it in `CHANGELOG.md`.
+2. After the merge, tag that commit on `main`: `git tag v0.3.1`, `git push origin v0.3.1`. GitHub builds everything,
+   records publicly where each file came from, and makes a draft release.
+3. `.\release.ps1` checks those records, signs the lists of update files and adds the signatures to the draft.
+4. Try the draft out and publish it. From then on it cannot be changed; a mistake needs a new version.
+
+`packaging\windows.ps1` and `packaging/linux/appimage.sh` build the same packages on your own PC, unsigned. They need Python
+and the .NET SDK.
 
 ## Licence
 

@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: MPL-2.0
-# Builds a release: installer, update files and the server, all in target\releases.
+# Signs a release that GitHub has built. How to make one is in CONTRIBUTING.md.
 #
-#   .\release.ps1 -Linux <folder>
+#   .\release.ps1
 #
-# The folder is the unpacked "manpack-app-linux-x64" from this commit's GitHub run; without it, the release has no Linux app.
+# Takes the draft release of the version in Cargo.toml, makes sure that every file in it was built by our own workflow
+# from the tagged commit, signs the lists of update files and adds the signatures to the draft. It does not publish it.
 #
-# The list of update files is signed with a key outside this folder, made on first use. Back that file up and keep it
-# secret: without it no installed copy accepts another update, and whoever has it can send every user a program.
-param([string]$Key = "$HOME\.manpack\release.key", [string]$Linux)
+# The key is outside this folder and not on GitHub. Back it up and keep it secret: without it no installed copy accepts
+# another update, and whoever has it can send every user a program.
+param([string]$Key = "$HOME\.manpack\release.key")
 
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
@@ -16,44 +17,36 @@ function Invoke-Tool([string]$Program, [string[]]$Arguments) {
     if ($LASTEXITCODE) { throw "$Program failed" }
 }
 
-$version = [regex]::Match((Get-Content -Raw Cargo.toml), '(?m)^version = "(.+?)"').Groups[1].Value
-$out = "$PSScriptRoot\target\releases"
-$staging = "$PSScriptRoot\target\staging"
-if (Test-Path "$out\Manpack-$version-full.nupkg") { throw "Version $version was built before: raise it in Cargo.toml" }
+$repo = 'ZsombiiHUN/manpack'
+$tag = 'v' + [regex]::Match((Get-Content -Raw Cargo.toml), '(?m)^version = "(.+?)"').Groups[1].Value
+if (-not (Test-Path $Key)) { throw "There is no key at $Key" }
+$release = Invoke-Tool gh @('release', 'view', $tag, '--repo', $repo, '--json', 'isDraft') | ConvertFrom-Json
+if (-not $release.isDraft) { throw "$tag is published already" }
+Invoke-Tool git @('fetch', '--quiet', 'origin', 'tag', $tag)
+$commit = Invoke-Tool git @('rev-parse', "$tag^{commit}")
 
-Invoke-Tool cargo @('build', '--release', '--locked', '-p', 'manpack', '-p', 'manpack-server', '-p', 'manpack-headless')
-Invoke-Tool cargo @('build', '--release', '--locked', '-p', 'manpack-proto', '--example', 'sign_update')
-if (Test-Path $staging) { Remove-Item -Recurse -Force $staging }
-New-Item -ItemType Directory -Force "$staging\app", "$staging\server", $out, (Split-Path $Key) | Out-Null
-
-# The licences of everything inside the programs
-$windows = 'x86_64-pc-windows-msvc'
-Invoke-Tool python @('packaging\licences.py', "$staging\app\THIRD-PARTY-LICENSES.txt", $windows, 'manpack')
-Invoke-Tool python @('packaging\licences.py', "$staging\server\THIRD-PARTY-LICENSES.txt", $windows, 'manpack-server', 'manpack-headless')
-foreach ($folder in "$staging\app", "$staging\server") { Copy-Item LICENSE "$folder\LICENSE.txt" }
-Copy-Item target\release\manpack.exe "$staging\app"
-Copy-Item target\release\manpack-server.exe, target\release\manpack-headless.exe "$staging\server"
-Compress-Archive "$staging\server\*" "$out\manpack-server-$version-windows.zip" -Force
-
-Invoke-Tool dotnet @('tool', 'restore')
-Invoke-Tool dotnet @('vpk', 'pack', '--packId', 'Manpack', '--packVersion', $version, '--packDir', "$staging\app",
-    '--runtime', 'win-x64', '--mainExe', 'manpack.exe', '--packTitle', 'Manpack', '--packAuthors', 'Manpack contributors',
-    '--icon', 'crates\manpack\assets\icon.ico', '--outputDir', $out)
-
-$lists = @("$out\releases.win.json")
-if ($Linux) {
-    if (-not (Test-Path "$Linux\Manpack-$version-linux-full.nupkg")) { throw "$Linux has no Linux app of version $version" }
-    Copy-Item "$Linux\*.AppImage", "$Linux\*.nupkg", "$Linux\releases.linux.json" $out -Force
-    $lists += "$out\releases.linux.json"
+$files = "$PSScriptRoot\target\signing"
+if (Test-Path $files) { Remove-Item -Recurse -Force $files }
+Invoke-Tool gh @('release', 'download', $tag, '--repo', $repo, '--dir', $files)
+Remove-Item "$files\*.sig"
+foreach ($file in Get-ChildItem $files) {
+    Invoke-Tool gh @('attestation', 'verify', $file.FullName, '--repo', $repo, '--source-ref', "refs/tags/$tag",
+        '--source-digest', $commit, '--signer-workflow', "$repo/.github/workflows/build.yml", '--deny-self-hosted-runners') | Out-Null
+    "Built by GitHub from ${tag}: $($file.Name)"
 }
-foreach ($list in $lists) {
-    $public = & target\release\examples\sign_update.exe $Key $list
-    if ($LASTEXITCODE) { throw 'signing failed' }
-}
-Copy-Item packaging\linux\manpack-arma $out -Force
+
 $source = (Get-Content -Raw crates\manpack\src\updates.rs) -replace '\s', ''
-if (-not $source.Contains(($public -replace '\s', '').Trim('[', ']'))) {
-    Write-Warning "This key is not the PUBLIC_KEY in crates\manpack\src\updates.rs, so the app will refuse the update: $public"
+foreach ($system in 'win', 'linux') {
+    $list = "$files\releases.$system.json"
+    foreach ($asset in (Get-Content -Raw $list | ConvertFrom-Json).Assets) {
+        $hash = (Get-FileHash -Algorithm SHA256 "$files\$($asset.FileName)").Hash
+        if ($hash -ne $asset.SHA256) { throw "$($asset.FileName) is not the file in the list" }
+    }
+    $public = Invoke-Tool cargo @('run', '--quiet', '--release', '--locked', '-p', 'manpack-proto', '--example', 'sign_update', '--', $Key, $list)
+    if (-not $source.Contains(($public -replace '\s', '').Trim('[', ']'))) {
+        throw "This key is not the PUBLIC_KEY in crates\manpack\src\updates.rs, so the app would refuse the update"
+    }
+    Invoke-Tool gh @('release', 'upload', $tag, "$list.sig", '--repo', $repo, '--clobber')
 }
-Get-ChildItem $out | Select-Object Name, Length | Format-Table
-"Put these on GitHub as release v${version}: the installer, the .AppImage, manpack-arma, the .zip, the .deb files from this commit's GitHub run, this version's .nupkg files, and each releases.*.json with its .sig"
+"Signed. Look at the draft and try it out, then publish it. After that nobody can change it any more:"
+"  gh release edit $tag --repo $repo --draft=false --latest"
