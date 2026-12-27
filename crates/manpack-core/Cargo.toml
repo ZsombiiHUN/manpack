@@ -35,7 +35,7 @@ hickory-resolver = { version = "0.26", default-features = false, features = ["sy
 
 [target.'cfg(target_os = "linux")'.dependencies]
 evdev = "0.13"
-x11rb = { version = "0.13", features = ["screensaver", "xinput"] }
+x11rb = { version = "0.14", features = ["screensaver", "xinput"] }
 
 # Only there for fuzz/
 [target.'cfg(fuzzing)'.dependencies]
