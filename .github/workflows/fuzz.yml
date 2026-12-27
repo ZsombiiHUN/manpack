@@ -51,7 +51,7 @@ jobs:
           restore-keys: corpus-${{ matrix.target }}-
       - run: |
           cargo fuzz run --sanitizer none samples
-          cargo fuzz run --sanitizer none --jobs "$(nproc)" "$TARGET" -- -max_total_time="$SECONDS_TO_RUN" -max_len=4096 -timeout=20
+          cargo fuzz run --sanitizer none --jobs "$(nproc)" "$TARGET" -- -max_total_time="$SECONDS_TO_RUN" -max_len=4096 -timeout=20 -report_slow_units=10
       # Leaves out inputs that reach nothing new, so that the cache stays small
       - if: github.event_name != 'pull_request'
         run: cargo fuzz cmin --sanitizer none "$TARGET"
