@@ -2,6 +2,12 @@
 
 The text of each version is also the text of its release on GitHub.
 
+## Unreleased
+
+- The server no longer passes on a voice key that somebody sent to themselves, which made their app warn of a false key.
+- A server's welcome text no longer ends in an empty line.
+- The server and the headless client for Windows say what they are in their file properties.
+
 ## 0.3.1
 
 The first public release of Manpack: self-hosted, end-to-end encrypted voice chat with an open plugin API, made for radio mods in games such as Arma 3.
