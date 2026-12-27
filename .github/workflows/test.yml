@@ -44,9 +44,9 @@ jobs:
       - run: rustup update stable --no-self-update && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # One command, because cargo builds shared crates again for every other choice of packages
-      - run: cargo test --workspace --locked --no-fail-fast -- --skip loss_and_jitter --skip delay_through --skip channel_rules
+      - run: cargo test --workspace --locked --no-fail-fast -- --skip loss_and_jitter --skip delay_through --skip channel_rules --skip priority_speaker
       # They measure milliseconds: one at a time, with the machine to themselves
-      - run: cargo test --workspace --test end_to_end --locked -- --nocapture --test-threads 1 loss_and_jitter delay_through channel_rules
+      - run: cargo test --workspace --test end_to_end --locked -- --nocapture --test-threads 1 loss_and_jitter delay_through channel_rules priority_speaker
       # As people install it: starts by itself, listens, writes its log, and goes without a trace
       - name: Windows service
         shell: pwsh
@@ -102,9 +102,9 @@ jobs:
       - run: cargo doc --workspace --no-deps --document-private-items --locked
         env:
           RUSTDOCFLAGS: -D warnings
-      - run: cargo test --workspace --locked --no-fail-fast -- --skip loss_and_jitter --skip delay_through --skip channel_rules
+      - run: cargo test --workspace --locked --no-fail-fast -- --skip loss_and_jitter --skip delay_through --skip channel_rules --skip priority_speaker
       # They measure milliseconds: one at a time, with the machine to themselves
-      - run: cargo test --workspace --test end_to_end --locked -- --nocapture --test-threads 1 loss_and_jitter delay_through channel_rules
+      - run: cargo test --workspace --test end_to_end --locked -- --nocapture --test-threads 1 loss_and_jitter delay_through channel_rules priority_speaker
       # A joystick that exists only in software
       - run: |
           sudo modprobe -a uinput evdev
@@ -123,10 +123,10 @@ jobs:
       # Other computers in the tests of the server. A Mac has only 127.0.0.1 by itself
       - run: sudo ifconfig lo0 alias 127.0.0.2
         if: ${{ !cancelled() }}
-      - run: cargo test --workspace --locked --no-fail-fast -- --skip loss_and_jitter --skip delay_through --skip channel_rules
+      - run: cargo test --workspace --locked --no-fail-fast -- --skip loss_and_jitter --skip delay_through --skip channel_rules --skip priority_speaker
         if: ${{ !cancelled() }}
       # They measure milliseconds: one at a time, with the machine to themselves
-      - run: cargo test --workspace --test end_to_end --locked -- --nocapture --test-threads 1 loss_and_jitter delay_through channel_rules
+      - run: cargo test --workspace --test end_to_end --locked -- --nocapture --test-threads 1 loss_and_jitter delay_through channel_rules priority_speaker
         if: ${{ !cancelled() }}
   # As people install it on Linux: starts, opens its window and takes a clicked invite. Built on an old system, see above.
   linux-app:

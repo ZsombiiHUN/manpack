@@ -71,7 +71,7 @@ fn write_secret(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// Slow on purpose, see [`PasswordKey`], so it is done once and for all when the server starts.
-fn password_keys(config: &Config, fingerprint: &str) -> Passwords {
+fn password_keys(config: &Config, fingerprint: &str) -> Result<Passwords, String> {
     fn collect<'a>(channels: &'a [Channel], found: &mut HashSet<&'a str>) {
         for channel in channels {
             found.insert(&channel.password);
@@ -81,13 +81,23 @@ fn password_keys(config: &Config, fingerprint: &str) -> Passwords {
     let mut passwords = HashSet::from([config.password.as_str()]);
     collect(&config.channels, &mut passwords);
     let passwords: Vec<_> = passwords.into_iter().collect();
-    let make = |part: &[&str]| -> Passwords {
-        part.iter().filter_map(|p| Some(((*p).to_owned(), PasswordKey::new(p, fingerprint)?))).collect()
+    let make = |part: &[&str]| -> Result<Passwords, String> {
+        let mut keys = Passwords::new();
+        for password in part {
+            if let Some(key) = PasswordKey::new(password, fingerprint)? {
+                keys.insert((*password).to_owned(), key);
+            }
+        }
+        Ok(keys)
     };
     std::thread::scope(|scope| {
         let parts = passwords.chunks(passwords.len().div_ceil(PASSWORD_THREADS));
         let threads: Vec<_> = parts.map(|part| scope.spawn(move || make(part))).collect();
-        threads.into_iter().flat_map(|t| t.join().expect("making a key does not fail")).collect()
+        let mut keys = Passwords::new();
+        for thread in threads {
+            keys.extend(thread.join().expect("making a key does not panic")?);
+        }
+        Ok(keys)
     })
 }
 
@@ -98,7 +108,7 @@ impl Server {
         let endpoint = server_endpoint(server_config(cert, key)?, config.listen)
             .map_err(|e| format!("cannot listen on UDP {}: {e}", config.listen))?;
         let address = endpoint.local_addr()?;
-        let passwords = password_keys(config, &fingerprint);
+        let passwords = password_keys(config, &fingerprint)?;
         let state = State::new(config, &passwords)?;
         let admin_key = state.admin_key.clone();
         let hub = Arc::new(Hub { state: Mutex::new(state), visitors: Visitors::new(config.max_per_address > 0) });

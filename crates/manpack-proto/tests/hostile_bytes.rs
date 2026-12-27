@@ -63,7 +63,7 @@ fn storm(samples: &[Vec<u8>], mut attack: impl FnMut(&[u8], bool)) {
 fn messages() {
     let ann = Identity::generate();
     let key = VoiceKeyPair::generate(&ann).unwrap().public().clone();
-    let hello = ann.hello("Ann", PasswordKey::new("x", "y").as_ref(), &[1; 32], key.clone());
+    let hello = ann.hello("Ann", PasswordKey::new("x", "y").unwrap().as_ref(), &[1; 32], key.clone());
     let info = ClientInfo {
         id: 1,
         name: "Ann".into(),

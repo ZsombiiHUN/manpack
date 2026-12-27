@@ -87,7 +87,7 @@ async fn passwords_cannot_be_tried_quickly() {
     }
     println!("{tried} server passwords tried in 3 s, over one connection at a time");
     // Those who know it get in all the same, from elsewhere
-    let guess = PasswordKey::new("guess", server.fingerprint()).unwrap();
+    let guess = PasswordKey::new("guess", server.fingerprint()).unwrap().unwrap();
     let mut inside = login(&server, HONEST, "Ann", "s3").await.unwrap().unwrap();
     for _ in 0..500 {
         let password_proof = Some(guess.prove(&inside.binding));
