@@ -123,10 +123,8 @@ jobs:
       # Other computers in the tests of the server. A Mac has only 127.0.0.1 by itself
       - run: sudo ifconfig lo0 alias 127.0.0.2
         if: ${{ !cancelled() }}
-      - run: cargo test --workspace --locked --no-fail-fast -- --skip loss_and_jitter --skip delay_through --skip channel_rules --skip priority_speaker
-        if: ${{ !cancelled() }}
-      # They measure milliseconds: one at a time, with the machine to themselves
-      - run: cargo test --workspace --test end_to_end --locked -- --nocapture --test-threads 1 loss_and_jitter delay_through channel_rules priority_speaker
+      # One at a time: these machines are small, and sound that is late counts as lost
+      - run: cargo test --workspace --locked --no-fail-fast -- --test-threads 1
         if: ${{ !cancelled() }}
   # As people install it on Linux: starts, opens its window and takes a clicked invite. Built on an old system, see above.
   linux-app:
