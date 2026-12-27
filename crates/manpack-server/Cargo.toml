@@ -17,7 +17,12 @@ tokio.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+postcard = { version = "1", default-features = false, features = ["use-std"] }
 rustls.workspace = true
+
+# Only there for fuzz/
+[target."cfg(fuzzing)".dependencies]
+postcard = { version = "1", default-features = false, features = ["use-std"] }
 
 # Made by `cargo deb -p manpack-server`, after packaging/licences.py has written the third file; see test.yml
 [package.metadata.deb]
@@ -37,3 +42,6 @@ workspace = true
 
 [target."cfg(windows)".dependencies]
 windows-service = "0.8.1"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

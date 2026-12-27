@@ -2769,6 +2769,7 @@ dependencies = [
  "manpack-server",
  "nnnoiseless",
  "opus",
+ "postcard",
  "quinn",
  "rtrb",
  "rubato",
@@ -2787,6 +2788,7 @@ dependencies = [
  "manpack-core",
  "manpack-server",
  "tokio",
+ "winresource",
 ]
 
 [[package]]
@@ -2823,12 +2825,14 @@ dependencies = [
  "bytes",
  "igd-next",
  "manpack-proto",
+ "postcard",
  "quinn",
  "rustls",
  "serde",
  "tokio",
  "toml",
  "windows-service",
+ "winresource",
 ]
 
 [[package]]

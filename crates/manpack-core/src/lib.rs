@@ -9,6 +9,8 @@ mod dns;
 pub mod dsp;
 pub mod echo;
 pub mod engine;
+#[cfg(any(test, fuzzing))]
+pub mod fuzz;
 pub mod hotkey;
 pub mod jitter;
 mod net;

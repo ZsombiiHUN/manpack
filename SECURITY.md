@@ -63,11 +63,25 @@ Automatic updates must also carry a signature made with a key that is not on Git
 - Plugins run with all the rights of the app. Install only those you trust.
 - Nobody independent has audited Manpack.
 
+## What leaves your PC
+
+Manpack has no accounts, no statistics and no crash reports. These are all the connections it makes:
+
+- **The app** connects to the servers you join, and asks your DNS server where they are. The installed version for Windows
+  and the AppImage look for updates on GitHub, which then sees your internet address; you can switch that off under
+  Settings, About. Plugins may do more; that is up to them.
+- **The server** talks to those who join, and asks the router in its own network to open the port. `open_port = false`
+  switches that off.
+
 ## Tests
 
 `crates/manpack-server/tests/attacks.rs` attacks a real server, and `crates/manpack-proto/tests/hostile_bytes.rs` feeds
 everything that reads foreign bytes with millions of damaged messages. `crates/manpack-server/tests/rights.rs`
 tries out what each role must not do and see, also with random changes. All run on every change.
+
+`fuzz/` holds fuzzers, which learn from each attempt which input gets further. Five of them run on changes to the code they
+test and for longer every night. In the biggest one, six people send a server any messages in any order, and after each of
+them it checks that everybody knows exactly what they may know. Another plays a hostile server that attacks the app.
 
 On every change and every week, CodeQL looks for holes in the code and zizmor in the workflows, and cargo-deny looks for
 libraries with known ones.

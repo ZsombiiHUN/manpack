@@ -84,6 +84,11 @@ language; start it without arguments for the list.
 | `manpack-proto` | protocol, identity, encryption |
 | `manpack-plugin-api` | plugin header |
 
+## Privacy
+
+No accounts, no statistics, no crash reports. The app connects to the servers you join and to GitHub for updates, which you
+can switch off. [SECURITY.md](SECURITY.md#what-leaves-your-pc) has the details.
+
 ## Licence
 
 [MPL-2.0](LICENSE). The plugin header and the example plugin are MIT, so a plugin can have any licence.

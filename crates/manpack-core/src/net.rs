@@ -327,7 +327,7 @@ async fn online(
     }
 }
 
-async fn apply(shared: &Shared, crypto: &VoiceCrypto, message: ServerMessage) {
+pub async fn apply(shared: &Shared, crypto: &VoiceCrypto, message: ServerMessage) {
     let own_channel = || shared.with_model(|m| m.own_channel().map(|c| c.id));
     let task = match message {
         ServerMessage::Rejected(_) | ServerMessage::Welcome { .. } => None,

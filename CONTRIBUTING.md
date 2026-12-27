@@ -28,10 +28,17 @@ alone before you believe them:
 
     cargo test --test end_to_end -- --test-threads 1 loss_and_jitter delay_through channel_rules priority_speaker
 
+For changes to what reads foreign bytes, let the fuzzers run for a while, too. They need Linux and the unstable compiler:
+
+    rustup toolchain install nightly && cargo install cargo-fuzz
+    cargo +nightly fuzz run --sanitizer none samples
+    cargo +nightly fuzz run --sanitizer none --jobs 4 server -- -max_len=4096
+
 ## Things to know
 
 - **What strangers send** is read in `manpack-proto` and `manpack-server`. Nothing there may panic, use unlimited memory
-  or trust a client. New messages belong in `tests/hostile_bytes.rs`, new rights in `tests/rights.rs`.
+  or trust a client. New messages belong in `tests/hostile_bytes.rs` and in the
+  samples of the two `fuzz.rs`, new rights in `tests/rights.rs`.
 - **Standards:** where an RFC exists, Manpack follows it. [SECURITY.md](SECURITY.md) lists them.
 - **The protocol** has a version number in `manpack-proto`. Raise it when old and new programs no longer understand each
   other, and say so in the pull request.

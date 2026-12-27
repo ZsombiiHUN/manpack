@@ -363,6 +363,7 @@ impl ServerInfo {
             .collect::<Vec<_>>()
             .join("\n");
         self.welcome.truncate(self.welcome.floor_char_boundary(MAX_WELCOME));
+        self.welcome.truncate(self.welcome.trim_end_matches('\n').len());
         self.roles.truncate(MAX_ROLES);
         self.roles.iter_mut().for_each(RoleInfo::tidy);
     }
@@ -452,7 +453,7 @@ mod tests {
         });
         message.tidy();
         let ServerMessage::Server(info) = message else { unreachable!() };
-        assert!(info.welcome.starts_with("Hello\nthere\n") && info.welcome.len() < 99);
+        assert_eq!(info.welcome, "Hello\nthere");
         assert_eq!((info.roles.len(), info.roles[0].name.as_str()), (MAX_ROLES, "Boss"));
     }
 

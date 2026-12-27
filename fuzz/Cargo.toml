@@ -1,0 +1,63 @@
+# Throws made-up input at everything that reads what strangers send, and learns from each attempt which input gets
+# further. See CONTRIBUTING.md.
+[package]
+name = "manpack-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+manpack-core = { path = "../crates/manpack-core", default-features = false }
+manpack-proto = { path = "../crates/manpack-proto" }
+manpack-server = { path = "../crates/manpack-server" }
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+
+# Writes samples to start from
+[[bin]]
+name = "samples"
+path = "fuzz_targets/samples.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "server"
+path = "fuzz_targets/server.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "app"
+path = "fuzz_targets/app.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "messages"
+path = "fuzz_targets/messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "voice"
+path = "fuzz_targets/voice.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "invite"
+path = "fuzz_targets/invite.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
