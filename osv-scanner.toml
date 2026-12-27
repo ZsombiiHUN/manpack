@@ -34,7 +34,7 @@ reason = "zip 8 through velopack: only opens packages whose checksum we signed, 
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0724"
-reason = "zbus 5 through accesskit: a program of the same user could cut off the screen reader; no fixed version fits yet"
+reason = "zbus through accesskit: can only cut screen readers on Linux off; accesskit does not take the repaired version yet"
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2024-0388"

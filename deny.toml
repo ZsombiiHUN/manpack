@@ -21,8 +21,8 @@ ignore = [
     "RUSTSEC-2026-0546",
     "RUSTSEC-2026-0547",
     "RUSTSEC-2026-0548",
-    # zbus 5, used for screen readers on Linux through accesskit, which has no version with zbus 6.9 yet. Another program
-    # of the same user could cut the app off from the screen reader, and nothing else.
+    # zbus: one odd message from another program of the same user can cut the app off from D-Bus. Only screen readers on
+    # Linux use it, through accesskit, which does not take the repaired version yet.
     "RUSTSEC-2026-0724",
     # No known holes, only nobody who looks after them:
     # derivative, used by velopack while it is built
