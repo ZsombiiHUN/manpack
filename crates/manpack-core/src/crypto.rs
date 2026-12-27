@@ -41,6 +41,16 @@ struct Peers {
     gone: HashMap<[u8; 32], Peer>,
 }
 
+impl Peers {
+    /// Remembers what somebody said so far, for when they come back.
+    fn retire(&mut self, client: ClientId) {
+        if let Some(mut peer) = self.here.remove(&client) {
+            peer.listeners.values_mut().for_each(Listener::pause);
+            self.gone.insert(peer.voice_key.key, peer);
+        }
+    }
+}
+
 pub struct VoiceCrypto {
     identity: Arc<Identity>,
     keys: VoiceKeyPair,
@@ -110,6 +120,8 @@ impl VoiceCrypto {
             shared.notify(format!("Warning: the server repeats the keys of {}. You will not hear them.", info.name));
             return;
         }
+        // Whoever had this number until now counts as gone, even if it is the same person once more
+        peers.retire(info.id);
         let before = peers.gone.remove(&key).map_or_default(|p| p.listeners);
         let peer =
             Peer { public_key: info.public_key, voice_key: info.voice_key.clone(), listeners: before, unopened: 0 };
@@ -132,10 +144,7 @@ impl VoiceCrypto {
     /// Somebody disconnected, or went out of sight.
     pub fn remove(&self, client: ClientId, from_our_channel: bool) {
         let mut peers = lock(&self.peers);
-        if let Some(mut peer) = peers.here.remove(&client) {
-            peer.listeners.values_mut().for_each(Listener::pause);
-            peers.gone.insert(peer.voice_key.key, peer);
-        }
+        peers.retire(client);
         drop(peers);
         if from_our_channel {
             self.left_channel();
@@ -270,6 +279,33 @@ mod tests {
         us.add(&shared, &info(8, &ann));
         assert_eq!(us.open(&shared, 8, &ann.seal(0, 3, true, false, b"x").unwrap()), None);
         assert!(shared.log_lines().iter().any(|l| l.contains("repeats the keys of Ann")));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn joining_again_without_leaving_changes_nothing() {
+        let folder = std::env::temp_dir().join(format!("manpack-joined-twice-{}", std::process::id()));
+        let (audio, _events) = std::sync::mpsc::channel();
+        let (tasks, _tasks) = std::sync::mpsc::channel();
+        let shared = Shared::new(Profile::open(&folder).unwrap(), Settings::default(), audio, tasks);
+        let (ann, bob, us) = (person(), person(), person());
+        for stream in [0, 1] {
+            let own = usize::from(stream);
+            let secret = lock(&ann.own)[own].talker.live()[0].seal_for(&ann.identity, &ann.keys, us.public()).unwrap();
+            let first = ann.seal(stream, 1, true, false, b"first").unwrap();
+            us.add(&shared, &info(5, &ann));
+            us.accept(&shared, 5, stream, &secret);
+            assert_eq!(us.open(&shared, 5, &first).unwrap().opus, b"first");
+            // The same person once more, then with somebody else under the number in between
+            for others in [&[][..], &[&bob]] {
+                others.iter().for_each(|other| us.add(&shared, &info(5, other)));
+                us.add(&shared, &info(5, &ann));
+                us.accept(&shared, 5, stream, &secret);
+                assert_eq!(us.open(&shared, 5, &first), None);
+            }
+            let next = ann.seal(stream, 2, false, false, b"next").unwrap();
+            assert_eq!(us.open(&shared, 5, &next).unwrap().opus, b"next");
+        }
         std::fs::remove_dir_all(folder).unwrap();
     }
 }
