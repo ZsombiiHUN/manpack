@@ -199,7 +199,10 @@ async fn login(
     let crypto = Arc::new(VoiceCrypto::new(identity.clone()).ok_or_else(|| temporary("could not make voice keys"))?);
     let key = {
         let (password, server) = (password.to_owned(), fingerprint.clone());
-        tokio::task::spawn_blocking(move || PasswordKey::new(&password, &server)).await.map_err(temporary)?
+        tokio::task::spawn_blocking(move || PasswordKey::new(&password, &server))
+            .await
+            .map_err(temporary)?
+            .map_err(temporary)?
     };
     let hello = identity.hello(&shared.settings().name, key.as_ref(), &binding, crypto.public().clone());
     manpack_proto::send(&mut send, &ClientMessage::Version(PROTOCOL_VERSION)).await.map_err(temporary)?;

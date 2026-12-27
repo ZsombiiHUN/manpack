@@ -55,7 +55,7 @@ pub async fn login_as(
     let binding = session_binding(&connection).unwrap();
     let (mut tx, mut rx) = connection.open_bi().await.map_err(|e| e.to_string())?;
     let voice_key = VoiceKeyPair::generate(identity).unwrap().public().clone();
-    let password = PasswordKey::new(password, server.fingerprint());
+    let password = PasswordKey::new(password, server.fingerprint())?;
     let hello = identity.hello(name, password.as_ref(), &binding, voice_key);
     send(&mut tx, &ClientMessage::Version(PROTOCOL_VERSION)).await.map_err(|e| e.to_string())?;
     send(&mut tx, &ClientMessage::Hello(hello)).await.map_err(|e| e.to_string())?;

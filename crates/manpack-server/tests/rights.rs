@@ -429,7 +429,7 @@ async fn changes_survive_a_restart_and_never_overwrite_somebodys_work() {
     let enter =
         async |server: &Server, password: &str| login_as(&admin, server, HONEST, "Admin", password).await.unwrap();
     let mut peer = enter(&server, "").await.unwrap();
-    let key = PasswordKey::new("new", server.fingerprint()).unwrap();
+    let key = PasswordKey::new("new", server.fingerprint()).unwrap().unwrap();
     let info = ServerInfo { name: "Our unit".into(), welcome: "Hi\nthere".into(), ..peer.server.clone() };
     peer.send(ClientMessage::EditServer { info, password: NewPassword::Set(key) }).await;
     let mut roles = peer.server.roles.clone();
@@ -537,7 +537,12 @@ async fn what_people_see_stays_true_whatever_happens() {
     let mut rounds = 0;
     while start.elapsed() < Duration::from_secs(8) {
         rounds += 1;
-        let unit = unit(|c| c.max_per_address = 0);
+        let unit = unit(|c| {
+            c.max_per_address = 0;
+            // Nobody here knows the password, so a ready key does. Making one takes 64 MB, in every round.
+            let vault = &mut c.channels[2].channels[0];
+            (vault.password, vault.password_key) = (String::new(), "ab".repeat(32));
+        });
         let identities: Vec<_> = (0..4).map(|_| Identity::generate()).collect();
         let mut admin = unit.admin().await;
         let mut peers = Vec::new();

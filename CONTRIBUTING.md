@@ -26,7 +26,7 @@ Every pull request must pass the checks on GitHub. Locally these are:
 The tests need no microphone and open no window. Some measure milliseconds and fail while the PC is busy; run those
 alone before you believe them:
 
-    cargo test --test end_to_end -- --test-threads 1 loss_and_jitter delay_through channel_rules
+    cargo test --test end_to_end -- --test-threads 1 loss_and_jitter delay_through channel_rules priority_speaker
 
 ## Things to know
 

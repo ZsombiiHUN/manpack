@@ -12,6 +12,7 @@ use manpack_plugin_api as api;
 use manpack_plugin_api::ManpackHost;
 use manpack_proto::*;
 use std::ffi::{CStr, CString, c_char, c_void};
+use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
 type H = *const ManpackHost;
@@ -44,7 +45,7 @@ pub(super) fn host(context: *mut c_void) -> ManpackHost {
     }
 }
 
-unsafe fn context<'a>(host: H) -> (&'a Shared, String) {
+unsafe fn context<'a>(host: H) -> (&'a Arc<Shared>, String) {
     let context = unsafe { &*(*host).context.cast::<Context>() };
     (&context.shared, lock(&context.id).clone())
 }

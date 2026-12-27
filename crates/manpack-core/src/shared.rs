@@ -480,7 +480,7 @@ impl Shared {
         }
     }
 
-    pub fn join_channel(&self, channel: ChannelId, password: &str) {
+    pub fn join_channel(self: &Arc<Self>, channel: ChannelId, password: &str) {
         let home = self.home.clone();
         self.send_with_password(password, move |key, binding| {
             if let Some(key) = key {
@@ -520,13 +520,13 @@ impl Shared {
         self.send(message);
     }
 
-    pub fn create_channel(&self, parent: ChannelId, name: &str, password: &str) {
+    pub fn create_channel(self: &Arc<Self>, parent: ChannelId, name: &str, password: &str) {
         let name = name.to_owned();
         self.send_with_password(password, move |password, _| ClientMessage::CreateChannel { parent, name, password });
     }
 
     pub fn change_with_password(
-        &self,
+        self: &Arc<Self>,
         password: PasswordChange,
         message: impl FnOnce(NewPassword) -> ClientMessage + Send + 'static,
     ) {
@@ -540,7 +540,7 @@ impl Shared {
 
     /// Working on a password takes a moment, and neither the window nor a plugin may wait for it.
     fn send_with_password(
-        &self,
+        self: &Arc<Self>,
         password: &str,
         message: impl FnOnce(Option<PasswordKey>, &[u8; 32]) -> ClientMessage + Send + 'static,
     ) {
@@ -553,9 +553,11 @@ impl Shared {
             let _ = sender.send(message(None, &binding));
             return;
         }
-        let password = password.to_owned();
-        let work = move || {
-            let _ = sender.send(message(PasswordKey::new(&password, &server), &binding));
+        let (password, shared) = (password.to_owned(), self.clone());
+        // Without a key nothing is sent: a message without one would remove the password
+        let work = move || match PasswordKey::new(&password, &server) {
+            Ok(key) => drop(sender.send(message(key, &binding))),
+            Err(e) => shared.notify(format!("Nothing was changed: {e}")),
         };
         if let Err(e) = std::thread::Builder::new().name("password".into()).spawn(work) {
             self.notify(format!("Could not send the password: {e}"));

@@ -95,10 +95,11 @@ pub fn verify_hello(hello: &Hello, binding: &[u8; 32]) -> Option<String> {
 pub struct PasswordKey([u8; 32]);
 
 impl PasswordKey {
-    /// Slow on purpose. `server` is the server's certificate fingerprint. None if there is no password.
-    pub fn new(password: &str, server: &str) -> Option<Self> {
+    /// Slow on purpose. `server` is the server's certificate fingerprint. None if there is no password. Fails if the
+    /// computer has no memory left for it, which must never be taken for "no password".
+    pub fn new(password: &str, server: &str) -> Result<Option<Self>, String> {
         if password.is_empty() {
-            return None;
+            return Ok(None);
         }
         // The same password typed on another keyboard may come in other bytes (RFC 8265). Those that the standard does
         // not allow are used as they are, so that no password is taken for none.
@@ -108,8 +109,8 @@ impl PasswordKey {
         let mut key = [0; 32];
         Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
             .hash_password_into(password.as_bytes(), &Sha256::digest(server), &mut key)
-            .expect("the lengths are fixed");
-        Some(Self(key))
+            .map_err(|e| format!("could not work on the password, which takes 64 MB of memory: {e}"))?;
+        Ok(Some(Self(key)))
     }
 
     /// For files. Whoever has it can log in with it, like with the password.
@@ -160,8 +161,8 @@ mod tests {
 
     #[test]
     fn password_proofs_depend_on_password_server_and_session() {
-        let key = |password: &str, server: &str| PasswordKey::new(password, server).unwrap();
-        assert_eq!(PasswordKey::new("", "s"), None);
+        let key = |password: &str, server: &str| PasswordKey::new(password, server).unwrap().unwrap();
+        assert_eq!(PasswordKey::new("", "s"), Ok(None));
         let ours = key("pässword", "s");
         let proof = ours.prove(&[1; 32]);
         assert!(ours.accepts(&proof, &[1; 32]) && !ours.accepts(&proof, &[2; 32]));
