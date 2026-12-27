@@ -35,6 +35,11 @@ jobs:
           languages: ${{ matrix.language }}
           build-mode: none
           queries: security-extended
+          # Tests are full of made-up passwords, each of which would count as a critical finding
+          config: |
+            paths-ignore:
+              - crates/*/tests
+              - crates/manpack/src/ui_test.rs
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: /language:${{ matrix.language }}
