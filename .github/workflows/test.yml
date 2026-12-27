@@ -27,6 +27,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: rustup update stable --no-self-update && rustup default stable && rustup component add rustfmt clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --all --check
@@ -41,6 +43,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: rustup update stable --no-self-update && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # One command, because cargo builds shared crates again for every other choice of packages
@@ -91,6 +95,8 @@ jobs:
       XDG_RUNTIME_DIR: /tmp/manpack-run
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: rustup update stable --no-self-update && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: rustup component add rustfmt clippy && mkdir -m 700 "$XDG_RUNTIME_DIR"
@@ -117,16 +123,16 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # Other computers in the tests of the server. A Mac has only 127.0.0.1 by itself
       - run: sudo ifconfig lo0 alias 127.0.0.2
         if: ${{ !cancelled() }}
-      - run: cargo test --workspace --locked --no-fail-fast -- --skip loss_and_jitter --skip delay_through --skip channel_rules --skip priority_speaker
-        if: ${{ !cancelled() }}
-      # They measure milliseconds: one at a time, with the machine to themselves
-      - run: cargo test --workspace --test end_to_end --locked -- --nocapture --test-threads 1 loss_and_jitter delay_through channel_rules priority_speaker
+      # One at a time: these machines are small, and sound that is late counts as lost
+      - run: cargo test --workspace --locked --no-fail-fast -- --test-threads 1
         if: ${{ !cancelled() }}
   # As people install it on Linux: starts, opens its window and takes a clicked invite. Built on an old system, see above.
   linux-app:
@@ -135,6 +141,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: rustup update stable --no-self-update && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev xvfb xdotool libgl1-mesa-dri libegl1 libxkbcommon-x11-0 squashfs-tools
@@ -170,6 +178,8 @@ jobs:
       PACKAGE: manpack-server-linux-x64
     steps: &package
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: rustup update stable --no-self-update && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: python3 packaging/licences.py target/licences/THIRD-PARTY-LICENSES.txt "$(rustc --print host-tuple)" manpack-server
@@ -210,6 +220,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Build, run, keep the certificate over a restart
         run: |
           set -ex
@@ -233,6 +245,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # Known security holes, licences and sources
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
       # Dependencies that nothing uses

@@ -16,16 +16,23 @@ Self-hosted voice chat with an open plugin API, made for radio mods in games suc
 - **Run from the app:** nested channels, roles with rights, bans.
 
 **Status: early development.** The protocol and the plugin API may still change, nobody independent has audited the
-encryption, and no radio mod supports Manpack in a release yet. There is no download yet either: until the first
-[release](https://github.com/ZsombiiHUN/manpack/releases), build it yourself. Windows is tried out the most, Linux
-less, and macOS only in automatic tests.
+encryption, and no radio mod supports Manpack in a release yet. Windows is tried out the most, Linux less, and macOS only
+in automatic tests.
 
 ## Try it
 
-[Build it](#build-it), then:
+From the [latest release](https://github.com/ZsombiiHUN/manpack/releases/latest):
 
-1. Start `target/release/manpack-server` in an empty folder. It shows an invite link and an admin key.
-2. Start `target/release/manpack` and paste the link.
+| | App | Server |
+|---|---|---|
+| Windows | `Manpack-win-Setup.exe` | `manpack-server-<version>-windows.zip` |
+| Linux | the `.AppImage` | the `.deb` for Debian and Ubuntu, or a [container](docs/server.md) |
+
+There is no package for macOS yet, so [build it](#build-it) there. Windows warns about the installer, because it has no
+code signature yet.
+
+1. Start `manpack-server` in an empty folder. It shows an invite link and an admin key.
+2. Start Manpack and paste the link.
 3. Send the link to somebody. It contains the password, so only to people who may join.
 
 More: [running a server](docs/server.md) and [using the app](docs/app.md), also next to Arma 3 on Linux.

@@ -1,0 +1,52 @@
+# Changelog
+
+The text of each version is also the text of its release on GitHub.
+
+## 0.3.1
+
+The first public release of Manpack: self-hosted, end-to-end encrypted voice chat with an open plugin API, made for radio mods in games such as Arma 3.
+
+**This is early development.** The protocol and the plugin API may still change, nobody independent has audited the encryption, and no radio mod supports Manpack in a release yet.
+
+### Downloads
+
+| For | File |
+|---|---|
+| Windows 10 and 11, app | `Manpack-win-Setup.exe` |
+| Windows, app without installing | `Manpack-win-Portable.zip` |
+| Windows, server | `manpack-server-0.3.1-windows.zip` |
+| Linux, app, only to talk | the `.AppImage` |
+| Linux, next to Arma 3 in Proton | `manpack-arma` together with `Manpack-win-Setup.exe` |
+| Debian and Ubuntu, server | the `.deb`, `amd64` or `arm64` |
+
+The `.nupkg`, `.json` and `.sig` files are for the automatic updates. You do not need them.
+
+Windows warns about the installer, because it has no code signature yet: choose "More info", then "Run anyway".
+
+Every file was built by GitHub from the public source. With the [GitHub CLI](https://cli.github.com) you can check that:
+
+    gh attestation verify <file> --repo ZsombiiHUN/manpack
+
+### Start
+
+1. Start `manpack-server` in an empty folder. It shows an invite link and an admin key.
+2. Start Manpack and paste the link.
+3. Send the link to the others. It contains the password, so only to people who may join.
+
+More: [running a server](https://github.com/ZsombiiHUN/manpack/blob/main/docs/server.md) and [using the app](https://github.com/ZsombiiHUN/manpack/blob/main/docs/app.md).
+
+### If you tested 0.3.0
+
+- After a lost connection you go back to the channel you were in.
+- Joining no longer hangs now and then until it times out. This needs the new server.
+- A short pause in somebody's microphone no longer makes their voice choppy for minutes.
+- A server without enough memory for its passwords says so instead of crashing.
+
+0.3.0 and 0.3.1 understand each other, but update the server too.
+
+### Known limits
+
+- Not yet tried with the real Arma 3 on a real Linux PC or Steam Deck.
+- There is no package for macOS; it has only been tried in automatic tests.
+
+Found a problem? [Open an issue](https://github.com/ZsombiiHUN/manpack/issues/new/choose). Report security holes [privately](https://github.com/ZsombiiHUN/manpack/security/advisories/new).

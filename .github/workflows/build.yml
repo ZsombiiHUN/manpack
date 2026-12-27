@@ -1,0 +1,148 @@
+# Builds everything that a release consists of, and records in public which commit and which workflow each file came from:
+#   gh attestation verify <file> --repo ZsombiiHUN/manpack
+# A workflow of its own, so that nothing else can sign in its name (SLSA Build Level 3). Nothing here comes from a cache,
+# because other runs could have put something into it.
+name: Build
+on:
+  workflow_call:
+permissions: {}
+env:
+  CYCLONEDX: 0.5.10
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions: &permissions
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update && rustup default stable && rustc -vV
+      - run: cargo install cargo-cyclonedx --version $env:CYCLONEDX --locked
+      - run: ./packaging/windows.ps1
+      - name: The server from the package starts
+        run: |
+          Expand-Archive (Get-Item target\releases\manpack-server-*.zip) "$env:RUNNER_TEMP\server"
+          Set-Location "$env:RUNNER_TEMP\server"
+          'open_port = false' | Out-File manpack-server.toml -Encoding ascii
+          $server = Start-Process .\manpack-server.exe -PassThru -RedirectStandardOutput out.txt
+          Start-Sleep 5
+          Get-Content out.txt | Select-String -NotMatch 'manpack://|key'
+          if ($server.HasExited) { throw 'it stopped' }
+          Stop-Process -Id $server.Id
+      - run: python packaging/sbom.py app.cdx.json x86_64-pc-windows-msvc manpack
+      - run: python packaging/sbom.py server.cdx.json x86_64-pc-windows-msvc manpack-server
+      - run: python packaging/sbom.py headless.cdx.json x86_64-pc-windows-msvc manpack-headless
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        if: github.event_name != 'pull_request'
+        with:
+          subject-path: target/releases/*
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        if: github.event_name != 'pull_request'
+        with:
+          subject-path: |
+            target/releases/*.exe
+            target/releases/*Portable.zip
+            target/releases/*.nupkg
+          sbom-path: app.cdx.json
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        if: github.event_name != 'pull_request'
+        with:
+          subject-path: target/releases/manpack-server-*.zip
+          sbom-path: server.cdx.json
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        if: github.event_name != 'pull_request'
+        with:
+          subject-path: target/releases/manpack-server-*.zip
+          sbom-path: headless.cdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows
+          path: target/releases/
+          if-no-files-found: error
+  # On an old system, because a program needs a C library at least as new as the one it was built with
+  linux-app:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    permissions: *permissions
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update && rustup default stable && rustc -vV
+      - run: cargo install cargo-cyclonedx --version "$CYCLONEDX" --locked
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev xvfb xdotool libgl1-mesa-dri libegl1 libxkbcommon-x11-0 squashfs-tools
+      - run: cargo build --release --locked -p manpack && packaging/linux/appimage.sh
+      - name: It opens its window
+        env:
+          DISPLAY: ":9"
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          Xvfb :9 &
+          sleep 1
+          target/appimage/*.AppImage &
+          for _ in $(seq 60); do xdotool search --onlyvisible --name '^Manpack$' && exit 0; sleep 0.5; done
+          exit 1
+      - run: |
+          mkdir files
+          cp target/appimage/*.AppImage target/appimage/*.nupkg target/appimage/releases.linux.json packaging/linux/manpack-arma files/
+          python3 packaging/sbom.py app.cdx.json x86_64-unknown-linux-gnu manpack
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        if: github.event_name != 'pull_request'
+        with:
+          subject-path: files/*
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        if: github.event_name != 'pull_request'
+        with:
+          subject-path: |
+            files/*.AppImage
+            files/*.nupkg
+          sbom-path: app.cdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux-app
+          path: files/
+          if-no-files-found: error
+  linux-server:
+    strategy:
+      matrix:
+        include:
+          - { system: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { system: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 60
+    permissions: *permissions
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update && rustup default stable && rustc -vV
+      - run: cargo install cargo-cyclonedx --version "$CYCLONEDX" --locked && cargo install cargo-deb --version 3.7.0 --locked
+      - run: python3 packaging/licences.py target/licences/THIRD-PARTY-LICENSES.txt "$TARGET" manpack-server
+      - run: cargo deb -p manpack-server --locked -o target/package/
+      - name: It installs and runs
+        run: |
+          sudo apt-get install -y ./target/package/*.deb
+          sleep 3
+          systemctl is-active manpack-server
+      - run: python3 packaging/sbom.py server.cdx.json "$TARGET" manpack-server
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        if: github.event_name != 'pull_request'
+        with:
+          subject-path: target/package/*.deb
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        if: github.event_name != 'pull_request'
+        with:
+          subject-path: target/package/*.deb
+          sbom-path: server.cdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-server-${{ matrix.target }}
+          path: target/package/*.deb
+          if-no-files-found: error

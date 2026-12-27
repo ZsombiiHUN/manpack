@@ -26,6 +26,16 @@ point: it offers only the key exchange above, not P-256, since both ends are alw
 No RFC covers the format of the control messages ([postcard](https://postcard.jamesmunns.com/wire-format)) or the way the
 pieces fit together. That is in `crates/manpack-proto/src`.
 
+## Downloads
+
+GitHub builds every release from the public source and records which commit and workflow each file came from
+([SLSA](https://slsa.dev) provenance), and which libraries are inside (CycloneDX). With the
+[GitHub CLI](https://cli.github.com), check a file like this:
+
+    gh attestation verify <file> --repo ZsombiiHUN/manpack
+
+Automatic updates must also carry a signature made with a key that is not on GitHub.
+
 ## What is protected
 
 - **From people on the network:** everything. On the first visit to a server the app has no way to know its certificate,
@@ -58,3 +68,6 @@ pieces fit together. That is in `crates/manpack-proto/src`.
 `crates/manpack-server/tests/attacks.rs` attacks a real server, and `crates/manpack-proto/tests/hostile_bytes.rs` feeds
 everything that reads foreign bytes with millions of damaged messages. `crates/manpack-server/tests/rights.rs`
 tries out what each role must not do and see, also with random changes. All run on every change.
+
+On every change and every week, CodeQL looks for holes in the code and zizmor in the workflows, and cargo-deny looks for
+libraries with known ones.
