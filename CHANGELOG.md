@@ -2,11 +2,41 @@
 
 The text of each version is also the text of its release on GitHub.
 
-## Unreleased
+## 0.4.0
+
+From this version on, not everybody has to update at the same time. **Please still update both the app and the server.** The installed app for Windows and the AppImage update themselves.
 
 - Apps and servers of different versions work together from now on, whichever is newer, and also with 0.3. Until now, the next change to what they say to each other would have made everybody update at the same time.
 - When an app and a server really do not fit together, the message says which of the two has to be updated.
 - The right to move people no longer lets somebody into a channel with a password without knowing it. Moving others there still works, and the right to join every channel is still there for those who should have it.
+
+**This is early development.** The protocol and the plugin API may still change, nobody independent has audited the encryption, and no radio mod supports Manpack in a release yet.
+
+### Downloads
+
+| For | File |
+|---|---|
+| Windows 10 and 11, app | `Manpack-win-Setup.exe` |
+| Windows, app without installing | `Manpack-win-Portable.zip` |
+| Windows, server | `manpack-server-0.4.0-windows.zip` |
+| Linux, app, only to talk | the `.AppImage` |
+| Linux, next to Arma 3 in Proton | `manpack-arma` together with `Manpack-win-Setup.exe` |
+| Debian and Ubuntu, server | the `.deb`, `amd64` or `arm64` |
+
+The `.nupkg`, `.json` and `.sig` files are for the automatic updates. You do not need them.
+
+Windows warns about the installer, because it has no code signature yet: choose "More info", then "Run anyway".
+
+Every file was built by GitHub from the public source. With the [GitHub CLI](https://cli.github.com) you can check that:
+
+    gh attestation verify <file> --repo ZsombiiHUN/manpack
+
+### Known limits
+
+- Not yet tried with the real Arma 3 on a real Linux PC or Steam Deck.
+- There is no package for macOS; it has only been tried in automatic tests.
+
+Found a problem? [Open an issue](https://github.com/ZsombiiHUN/manpack/issues/new/choose). Report security holes [privately](https://github.com/ZsombiiHUN/manpack/security/advisories/new).
 
 ## 0.3.2
 
