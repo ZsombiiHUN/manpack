@@ -10,6 +10,7 @@ A small update with fixes. **Please update both the app and the server.** The in
 - A server's welcome text no longer ends in an empty line.
 - The server and the headless client for Windows say what they are in their file properties.
 - Strange and damaged messages are now tried out on the app and the server every night, and the Windows installer is tested, too.
+- Newer libraries for screen readers on Linux, which repair two known holes.
 
 0.3.1 and 0.3.2 understand each other, so not everybody has to update at the same time.
 
