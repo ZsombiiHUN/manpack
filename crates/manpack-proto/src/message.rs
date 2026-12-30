@@ -10,6 +10,25 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub type ClientId = u16;
 pub type ChannelId = u32;
 
+/// What a program can say and understand
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Version {
+    pub major: u16,
+    pub minor: u16,
+}
+
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.major, self.minor)
+    }
+}
+
+/// Messages come in kinds, which are numbered in the order of their enum.
+pub trait Message: serde::de::DeserializeOwned {
+    /// How many there are. Higher numbers come from newer programs.
+    const KINDS: u32;
+}
+
 /// Seconds since 1970
 pub fn unix_time() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_secs())
@@ -143,8 +162,10 @@ pub enum Target {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum ClientMessage {
-    /// Always first, and its layout never changes, so that a server can turn away other versions politely.
-    Version(u16),
+    /// Always first, and its layout never changes, so that a server can turn away other versions politely. Read it with
+    /// [`recv_version`](crate::recv_version): apps before 5.1 leave out the minor version, and servers before that do
+    /// not look at it.
+    Version(Version),
     Hello(Hello),
     JoinChannel {
         channel: ChannelId,
@@ -234,6 +255,10 @@ pub enum ClientMessage {
     },
 }
 
+impl Message for ClientMessage {
+    const KINDS: u32 = 24;
+}
+
 /// "3 hours", rounded up
 pub fn duration_text(seconds: u64) -> String {
     let (unit, name) = match seconds {
@@ -269,7 +294,13 @@ impl std::fmt::Display for Reject {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Reject::Version { server } => {
-                write!(f, "the server uses protocol {server}, this app uses {}", crate::PROTOCOL_VERSION)
+                let ours = crate::PROTOCOL.major;
+                if *server > ours {
+                    write!(f, "the server needs a newer Manpack than this one, please update")?;
+                } else {
+                    write!(f, "the server is too old for this Manpack, its owner has to update it")?;
+                }
+                write!(f, " (protocol {server} there, {ours} here)")
             }
             Reject::BadIdentity => write!(f, "the server could not verify your identity"),
             Reject::BadName => write!(f, "that name is empty, too long or has hidden characters"),
@@ -342,6 +373,24 @@ pub enum ServerMessage {
     },
     /// A request was refused; the text is for the user.
     Notice(String),
+    /// Before Welcome: the minor version of the server. Without it, that is 0.
+    Protocol {
+        minor: u16,
+    },
+}
+
+impl Message for ServerMessage {
+    const KINDS: u32 = 17;
+}
+
+impl ServerMessage {
+    /// The minor version that this kind of message came with. Older apps must not get it: those before 5.1 hang up.
+    pub fn since(&self) -> u16 {
+        match self {
+            Self::Protocol { .. } => 1,
+            _ => 0,
+        }
+    }
 }
 
 /// A name with the number that the server adds to the second of its kind
@@ -410,6 +459,7 @@ impl ServerMessage {
             Self::ClientJoined(info) => info.tidy(),
             Self::Notice(text) => tidy(text, MAX_TOPIC),
             Self::Rejected(_)
+            | Self::Protocol { .. }
             | Self::ChannelRemoved { .. }
             | Self::VoiceSecret { .. }
             | Self::ClientLeft { .. }
@@ -425,7 +475,7 @@ impl ServerMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Identity, Rights, VoiceKeyPair};
+    use crate::{Identity, PROTOCOL, Rights, VoiceKeyPair};
 
     #[test]
     fn a_hostile_server_cannot_disguise_people_or_flood_the_window() {
@@ -455,6 +505,13 @@ mod tests {
         let ServerMessage::Server(info) = message else { unreachable!() };
         assert_eq!(info.welcome, "Hello\nthere");
         assert_eq!((info.roles.len(), info.roles[0].name.as_str()), (MAX_ROLES, "Boss"));
+    }
+
+    #[test]
+    fn whoever_has_the_older_version_is_told_to_update() {
+        let text = |server| Reject::Version { server }.to_string();
+        assert!(text(PROTOCOL.major + 1).contains("please update"));
+        assert!(text(PROTOCOL.major - 1).contains("its owner has to update"));
     }
 
     #[test]

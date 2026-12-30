@@ -123,6 +123,30 @@ async fn nobody_does_more_than_their_role_allows() {
     admin.notice("your own role").await;
 }
 
+/// Moving others into a locked channel is what the right is for, but one cannot let oneself in with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_right_to_move_is_no_key_for_oneself() {
+    for may_enter in [false, true] {
+        let unit = unit(|c| {
+            c.roles[1].rights = vec!["move".into()];
+            if may_enter {
+                c.roles[1].rights.push("enter".into());
+            }
+        });
+        let (mut officer, ann) = (unit.officer().await, unit.member("Ann").await);
+        officer.send(ClientMessage::Move { clients: vec![officer.id, ann.id], channel: VAULT }).await;
+        let messages = officer.all().await;
+        let went: Vec<_> = messages.iter().cloned().filter_map(moved).collect();
+        let refused = messages.iter().any(|m| matches!(m, ServerMessage::Notice(t) if t.contains("need the password")));
+        assert!(went.contains(&(ann.id, VAULT)), "{messages:?}");
+        assert_eq!((went.contains(&(officer.id, VAULT)), refused), (may_enter, !may_enter), "{messages:?}");
+        // Without a password, everybody may go there anyway
+        officer.send(ClientMessage::Move { clients: vec![officer.id], channel: OPS }).await;
+        let own = officer.id;
+        officer.next("the move", |m| moved(m).filter(|m| *m == (own, OPS))).await;
+    }
+}
+
 /// Somebody who may change roles must not be able to climb with that.
 #[tokio::test(flavor = "multi_thread")]
 async fn roles_cannot_be_used_to_climb() {

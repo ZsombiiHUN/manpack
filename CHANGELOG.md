@@ -2,10 +2,17 @@
 
 The text of each version is also the text of its release on GitHub.
 
+## Unreleased
+
+- Apps and servers of different versions work together from now on, whichever is newer, and also with 0.3. Until now, the next change to what they say to each other would have made everybody update at the same time.
+- When an app and a server really do not fit together, the message says which of the two has to be updated.
+- The right to move people no longer lets somebody into a channel with a password without knowing it. Moving others there still works, and the right to join every channel is still there for those who should have it.
+
 ## 0.3.2
 
 A small update with fixes. **Please update both the app and the server.** The installed app for Windows and the AppImage update themselves.
 
+- A dishonest server can no longer replay old speech as if it were live.
 - The server no longer passes on a voice key that somebody sent to themselves, which made their app warn of a false key.
 - A server's welcome text no longer ends in an empty line.
 - The server and the headless client for Windows say what they are in their file properties.

@@ -12,7 +12,8 @@ open UDP port 24800 while it runs and then shows an invite link; without such a 
 yourself. `open_port = false` switches that off. Keep `server-key.der` secret, and keep both `.der` files when you move
 the server: they are how players recognise it.
 
-The server and all apps must have matching versions while the protocol still changes.
+Update the server when a new version comes out, but not everybody has to do it at the same time: apps and servers from
+0.3 on work together, whichever is newer. What is new in a version may need both to have it.
 
 ## Become an admin
 

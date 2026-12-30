@@ -34,13 +34,18 @@ async fn many_clients() {
         let connection = endpoint.connect(address, "manpack").unwrap().await.unwrap();
         let binding = session_binding(&connection).unwrap();
         let (mut tx, mut rx) = connection.open_bi().await.unwrap();
-        send(&mut tx, &ClientMessage::Version(PROTOCOL_VERSION)).await.unwrap();
+        send(&mut tx, &ClientMessage::Version(PROTOCOL)).await.unwrap();
         let identity = Identity::generate();
         let voice_key = VoiceKeyPair::generate(&identity).unwrap().public().clone();
         let hello = identity.hello(&format!("client {n}"), None, &binding, voice_key);
         send(&mut tx, &ClientMessage::Hello(hello)).await.unwrap();
-        let welcome: ServerMessage = recv(&mut rx, MAX_SERVER_MESSAGE).await.unwrap();
-        let ServerMessage::Welcome { clients: seen, .. } = welcome else { panic!("{welcome:?}") };
+        let seen = loop {
+            match recv(&mut rx, MAX_SERVER_MESSAGE).await.unwrap() {
+                Some(ServerMessage::Welcome { clients, .. }) => break clients,
+                Some(ServerMessage::Protocol { .. }) => {}
+                other => panic!("{other:?}"),
+            }
+        };
         assert_eq!(seen.len() as u64, n + 1);
         tokio::spawn(async move { while recv::<ServerMessage>(&mut rx, MAX_SERVER_MESSAGE).await.is_ok() {} });
         let (hearing, received, worst, total) = (connection.clone(), received.clone(), worst.clone(), total.clone());

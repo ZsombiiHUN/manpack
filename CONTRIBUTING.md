@@ -40,8 +40,17 @@ For changes to what reads foreign bytes, let the fuzzers run for a while, too. T
   or trust a client. New messages belong in `tests/hostile_bytes.rs` and in the
   samples of the two `fuzz.rs`, new rights in `tests/rights.rs`.
 - **Standards:** where an RFC exists, Manpack follows it. [SECURITY.md](SECURITY.md) lists them.
-- **The protocol** has a version number in `manpack-proto`. Raise it when old and new programs no longer understand each
-  other, and say so in the pull request.
+- **The protocol** has a version like 5.1, `PROTOCOL` in `manpack-proto`. All programs with the same major version must
+  work together, whichever is newer; so what exists never changes, and new things only come at the end:
+  - Never change, move or remove a message, a field, or anything inside them, not even to add a field. That goes for
+    limits like `MAX_VOICE`, too: a larger one is refused by those who have the old one.
+  - Something new is a new message, as the last of its enum. Raise `KINDS` and the minor version, say in
+    `ServerMessage::since` which one it came with, and add its line to `tests/wire_format.txt`. Programs from 5.1 on skip
+    messages that they do not know; 5.0 hangs up, so the server does not send it any.
+  - An app must not send a new message to a server with a lower minor version, and has to work without it.
+  - `packaging/compatibility.py` tries a build together with a released version. GitHub does that on every pull request.
+
+  A new major version locks out everybody who has not updated. That needs an issue first.
 - **The plugin header** is used by programs we do not build. Adding to it is fine; changing what is there needs an issue.
 - **New dependencies** must have a licence that is allowed in `deny.toml`.
 

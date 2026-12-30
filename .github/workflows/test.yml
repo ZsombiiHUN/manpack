@@ -51,6 +51,21 @@ jobs:
       - run: cargo test --workspace --locked --no-fail-fast -- --skip loss_and_jitter --skip delay_through --skip channel_rules --skip priority_speaker
       # They measure milliseconds: one at a time, with the machine to themselves
       - run: cargo test --workspace --test end_to_end --locked -- --nocapture --test-threads 1 loss_and_jitter delay_through channel_rules priority_speaker
+      # Nobody has to update at the same time as the others
+      - name: Together with a released version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '0.3.2'
+          $sum = '37357b73ff85baedf74d7baad4e9a1e3d3af5ab3b293856ce93d65dd3ccaddc0'
+          $zip = "$env:RUNNER_TEMP\released.zip"
+          Invoke-WebRequest "https://github.com/ZsombiiHUN/manpack/releases/download/v$version/manpack-server-$version-windows.zip" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne $sum) { throw 'not the file that was released' }
+          Expand-Archive $zip "$env:RUNNER_TEMP\released"
+          cargo build -p manpack-server -p manpack-headless --locked
+          if ($LASTEXITCODE) { throw 'build failed' }
+          python packaging\compatibility.py "$env:RUNNER_TEMP\released" target\debug "$env:RUNNER_TEMP\compatibility"
+          exit $LASTEXITCODE
       # As people install it: starts by itself, listens, writes its log, and goes without a trace
       - name: Windows service
         shell: pwsh

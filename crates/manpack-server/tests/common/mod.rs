@@ -20,12 +20,20 @@ pub fn start(change: impl FnOnce(&mut Config)) -> Server {
     Server::start(&config, cert, key).unwrap()
 }
 
+/// The next message, which must be one that this version knows
+pub async fn hear(rx: &mut quinn::RecvStream) -> Result<ServerMessage, String> {
+    let message = recv(rx, MAX_SERVER_MESSAGE).await.map_err(|e| e.to_string())?;
+    message.ok_or_else(|| "an unknown message".into())
+}
+
 pub struct Peer {
     pub id: ClientId,
     pub connection: quinn::Connection,
     pub binding: [u8; 32],
     pub tx: quinn::SendStream,
     pub rx: quinn::RecvStream,
+    /// The server's minor version, if it said so
+    pub protocol: Option<u16>,
     /// What the server said at login
     pub server: ServerInfo,
     pub channels: Vec<ChannelInfo>,
@@ -51,17 +59,35 @@ pub async fn login_as(
     name: &str,
     password: &str,
 ) -> Result<Result<Peer, Reject>, String> {
+    login_with(&ClientMessage::Version(PROTOCOL), identity, server, from, name, password).await
+}
+
+/// With any first message
+pub async fn login_with(
+    version: &impl serde::Serialize,
+    identity: &Identity,
+    server: &Server,
+    from: &str,
+    name: &str,
+    password: &str,
+) -> Result<Result<Peer, Reject>, String> {
     let connection = dial(server, from).await.map_err(|e| e.to_string())?;
     let binding = session_binding(&connection).unwrap();
     let (mut tx, mut rx) = connection.open_bi().await.map_err(|e| e.to_string())?;
     let voice_key = VoiceKeyPair::generate(identity).unwrap().public().clone();
     let password = PasswordKey::new(password, server.fingerprint())?;
     let hello = identity.hello(name, password.as_ref(), &binding, voice_key);
-    send(&mut tx, &ClientMessage::Version(PROTOCOL_VERSION)).await.map_err(|e| e.to_string())?;
+    send(&mut tx, version).await.map_err(|e| e.to_string())?;
     send(&mut tx, &ClientMessage::Hello(hello)).await.map_err(|e| e.to_string())?;
-    match recv(&mut rx, MAX_SERVER_MESSAGE).await.map_err(|e| e.to_string())? {
+    let mut protocol = None;
+    let mut answer = hear(&mut rx).await?;
+    if let ServerMessage::Protocol { minor } = answer {
+        protocol = Some(minor);
+        answer = hear(&mut rx).await?;
+    }
+    match answer {
         ServerMessage::Welcome { you, server, channels, clients } => {
-            Ok(Ok(Peer { id: you, connection, binding, tx, rx, server, channels, clients }))
+            Ok(Ok(Peer { id: you, connection, binding, tx, rx, protocol, server, channels, clients }))
         }
         ServerMessage::Rejected(reason) => Ok(Err(reason)),
         other => panic!("{other:?}"),
@@ -79,7 +105,7 @@ impl Peer {
         let _ = tokio::time::timeout(time, async {
             loop {
                 match recv::<ServerMessage>(&mut self.rx, MAX_SERVER_MESSAGE).await {
-                    Ok(message) => count += usize::from(wanted(&message)),
+                    Ok(message) => count += usize::from(message.is_some_and(|m| wanted(&m))),
                     Err(e) => break println!("cut off: {e}, {:?}", self.connection.close_reason()),
                 }
             }
@@ -96,7 +122,7 @@ impl Peer {
     pub async fn next<T>(&mut self, what: &str, wanted: impl Fn(ServerMessage) -> Option<T>) -> T {
         let found = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                if let Some(found) = wanted(recv(&mut self.rx, MAX_SERVER_MESSAGE).await.unwrap()) {
+                if let Some(found) = wanted(hear(&mut self.rx).await.unwrap()) {
                     break found;
                 }
             }
@@ -115,7 +141,7 @@ impl Peer {
         self.send(ClientMessage::SetData { plugin: "mark".into(), value: mark.clone() }).await;
         let mut messages = Vec::new();
         loop {
-            match recv(&mut self.rx, MAX_SERVER_MESSAGE).await.unwrap() {
+            match hear(&mut self.rx).await.unwrap() {
                 ServerMessage::ClientData { value, client, .. } if value == mark && client == self.id => {
                     return messages;
                 }
