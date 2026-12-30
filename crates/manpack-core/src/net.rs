@@ -205,13 +205,24 @@ async fn login(
             .map_err(temporary)?
     };
     let hello = identity.hello(&shared.settings().name, key.as_ref(), &binding, crypto.public().clone());
-    manpack_proto::send(&mut send, &ClientMessage::Version(PROTOCOL_VERSION)).await.map_err(temporary)?;
+    manpack_proto::send(&mut send, &ClientMessage::Version(PROTOCOL)).await.map_err(temporary)?;
     manpack_proto::send(&mut send, &ClientMessage::Hello(hello)).await.map_err(temporary)?;
-    let mut answer: ServerMessage =
-        tokio::time::timeout(CONNECT_TIME, manpack_proto::recv(&mut recv, MAX_SERVER_MESSAGE))
-            .await
-            .map_err(|_| temporary("the server did not answer the login"))?
-            .map_err(temporary)?;
+    let mut protocol = Version { minor: 0, ..PROTOCOL };
+    let answer = async {
+        loop {
+            match manpack_proto::recv(&mut recv, MAX_SERVER_MESSAGE).await {
+                Ok(Some(ServerMessage::Protocol { minor })) => protocol.minor = minor,
+                // From a server that can do more than this app
+                Ok(None) => {}
+                Ok(Some(answer)) => break Ok(answer),
+                Err(e) => break Err(e),
+            }
+        }
+    };
+    let mut answer = tokio::time::timeout(CONNECT_TIME, answer)
+        .await
+        .map_err(|_| temporary("the server did not answer the login"))?
+        .map_err(temporary)?;
     answer.tidy();
     match answer {
         ServerMessage::Welcome { you, server, channels, clients } => {
@@ -233,7 +244,7 @@ async fn login(
             for (plugin, value) in shared.published_data() {
                 shared.send(ClientMessage::SetData { plugin, value });
             }
-            shared.log(format!("Connected to {}", server.name));
+            shared.log(format!("Connected to {} (protocol {protocol})", server.name));
             clients.iter().filter(|info| info.id != you).for_each(|info| crypto.add(shared, info));
             shared.change_model(|m| {
                 m.connection = Connection::Online;
@@ -271,10 +282,12 @@ async fn online(
         crypto.enter(shared, &shared.with_model(super::shared::Model::others_in_own_channel)).await;
         loop {
             match manpack_proto::recv::<ServerMessage>(&mut recv, MAX_SERVER_MESSAGE).await {
-                Ok(mut message) => {
+                Ok(Some(mut message)) => {
                     message.tidy();
                     apply(shared, crypto, message).await;
                 }
+                // From a server that can do more than this app
+                Ok(None) => {}
                 Err(e) => break e.to_string(),
             }
         }
@@ -330,7 +343,7 @@ async fn online(
 pub async fn apply(shared: &Shared, crypto: &VoiceCrypto, message: ServerMessage) {
     let own_channel = || shared.with_model(|m| m.own_channel().map(|c| c.id));
     let task = match message {
-        ServerMessage::Rejected(_) | ServerMessage::Welcome { .. } => None,
+        ServerMessage::Rejected(_) | ServerMessage::Welcome { .. } | ServerMessage::Protocol { .. } => None,
         ServerMessage::Server(info) => {
             shared.change_model(|m| m.server = info);
             None

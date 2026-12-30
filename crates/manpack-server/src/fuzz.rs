@@ -143,6 +143,7 @@ impl Window {
                 assert_ne!(from, self.own, "from oneself");
             }
             ServerMessage::Rejected(_)
+            | ServerMessage::Protocol { .. }
             | ServerMessage::Bans(_)
             | ServerMessage::People(_)
             | ServerMessage::Notice(_) => {}
@@ -209,7 +210,7 @@ impl Table {
             voice_key: VoiceKey { key: [seat; 32], signature: Vec::new() },
         };
         let (sender, queue) = mpsc::channel(crate::QUEUE);
-        let joined = state.join(user, Session::new(connection, sender));
+        let joined = state.join(user, Session::new(connection, sender, u16::from(seat % 2) * PROTOCOL.minor));
         // Whoever comes back has lost the old connection in any case
         self.seats[usize::from(seat)] = Seat { here: joined.ok().map(|id| (id, queue)), window: Window::default() };
     }

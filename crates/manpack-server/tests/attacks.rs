@@ -147,14 +147,14 @@ async fn nobody_looks_like_somebody_else() {
     let mut passed = Vec::new();
     for name in ["Ann\u{200b}", "\u{202e}nnA", "A\u{ad}nn", "ANN", "Ａｎｎ", "Ann\u{2060}", "Ann\u{a0}"] {
         if let Ok(Ok(peer)) = login(&server, ATTACKER, name, "").await {
-            let ServerMessage::ClientJoined(info) = recv(&mut ann.rx, MAX_SERVER_MESSAGE).await.unwrap() else {
+            let ServerMessage::ClientJoined(info) = hear(&mut ann.rx).await.unwrap() else {
                 panic!("somebody should have joined")
             };
             if !info.name.ends_with(')') {
                 passed.push(info.name);
             }
             drop(peer);
-            let _: ServerMessage = recv(&mut ann.rx, MAX_SERVER_MESSAGE).await.unwrap();
+            hear(&mut ann.rx).await.unwrap();
         }
     }
     assert!(passed.is_empty(), "these pass for Ann: {passed:?}");

@@ -205,13 +205,11 @@ impl Hub {
         binding: &[u8; 32],
         recv: &mut quinn::RecvStream,
     ) -> Option<Result<(ClientId, mpsc::Receiver<Arc<ServerMessage>>), Reject>> {
-        let ClientMessage::Version(version) = manpack_proto::recv(recv, MAX_CLIENT_MESSAGE).await.ok()? else {
-            return None;
-        };
-        if version != PROTOCOL_VERSION {
-            return Some(Err(Reject::Version { server: PROTOCOL_VERSION }));
+        let version = recv_version(recv).await.ok()?;
+        if version.major != PROTOCOL.major {
+            return Some(Err(Reject::Version { server: PROTOCOL.major }));
         }
-        let ClientMessage::Hello(hello) = manpack_proto::recv(recv, MAX_CLIENT_MESSAGE).await.ok()? else {
+        let Some(ClientMessage::Hello(hello)) = manpack_proto::recv(recv, MAX_CLIENT_MESSAGE).await.ok()? else {
             return None;
         };
         let Some(uid) = verify_hello(&hello, binding) else {
@@ -239,12 +237,13 @@ impl Hub {
             return Some(Err(Reject::WrongPassword));
         }
         let (sender, queue) = mpsc::channel(QUEUE);
-        let session = Session::new(connection.clone(), sender);
+        let session = Session::new(connection.clone(), sender, version.minor);
         let user =
             User { name: name.clone(), uid: uid.clone(), public_key: hello.public_key, voice_key: hello.voice_key };
         let result = self.state().join(user, session);
         if let Ok(id) = &result {
-            log(format!("{name} joined as {id} from {} ({})", connection.remote_address(), &uid[..12]));
+            let address = connection.remote_address();
+            log(format!("{name} joined as {id} from {address} ({}, protocol {version})", &uid[..12]));
         }
         Some(result.map(|id| (id, queue)))
     }
@@ -261,7 +260,9 @@ impl Hub {
         let control = async {
             let mut rations = Rations::default();
             while let Ok(message) = manpack_proto::recv(&mut recv, MAX_CLIENT_MESSAGE).await {
-                rations.wait_for(&message).await;
+                rations.wait_for(message.as_ref()).await;
+                // From an app that can do more than this server
+                let Some(message) = message else { continue };
                 if !self.handle(id, &binding, &connection, message) {
                     connection.close(CLOSE_ABUSE.into(), b"invalid message");
                     break;

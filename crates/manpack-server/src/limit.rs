@@ -81,8 +81,9 @@ impl Default for Rations {
 
 impl Rations {
     /// Waits until the client may have this.
-    pub async fn wait_for(&mut self, message: &ClientMessage) {
+    pub async fn wait_for(&mut self, message: Option<&ClientMessage>) {
         self.messages.spend(1.0).await;
+        let Some(message) = message else { return };
         let size = match message {
             ClientMessage::JoinChannel { .. } | ClientMessage::CreateChannel { .. } => {
                 return self.moves.spend(1.0).await;

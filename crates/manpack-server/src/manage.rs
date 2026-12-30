@@ -47,8 +47,8 @@ impl State {
 
     pub fn move_clients(&mut self, id: ClientId, clients: &[ClientId], channel: ChannelId) -> Answer {
         let by = self.allowed(id, Rights::MOVE)?;
-        let name = match self.channels.get(&channel) {
-            Some(c) if self.sees(&by, channel) => c.info.name.clone(),
+        let (name, locked) = match self.channels.get(&channel) {
+            Some(c) if self.sees(&by, channel) => (c.info.name.clone(), c.info.has_password),
             _ => return Err(NO_CHANNEL),
         };
         let mut answer = Ok(());
@@ -62,6 +62,11 @@ impl State {
             }
             if self.info.outranks(info.role, by.role) {
                 answer = Err("You cannot move people with a higher role.");
+                continue;
+            }
+            // The right to move others does not open doors for oneself
+            if *client == id && locked && !self.may(id, Rights::ENTER) {
+                answer = Err("You need the password of that channel. Click it to join.");
                 continue;
             }
             if self.is_full(channel) && !self.may(id, Rights::ENTER) {

@@ -26,11 +26,14 @@ pub struct Session {
     pub came_from: Option<ChannelId>,
     /// The way to this client loses packets.
     pub lossy: bool,
+    /// Their app knows the messages up to this minor version of the protocol.
+    minor: u16,
 }
 
 impl Session {
-    pub fn new(connection: quinn::Connection, queue: mpsc::Sender<Arc<ServerMessage>>) -> Self {
-        Self { connection, queue, muted: HashSet::new(), whispers: BTreeMap::new(), came_from: None, lossy: false }
+    pub fn new(connection: quinn::Connection, queue: mpsc::Sender<Arc<ServerMessage>>, minor: u16) -> Self {
+        let (muted, whispers) = (HashSet::new(), BTreeMap::new());
+        Self { connection, queue, muted, whispers, came_from: None, lossy: false, minor }
     }
 
     pub fn address(&self) -> IpAddr {
@@ -91,6 +94,9 @@ pub struct Member {
 
 impl Member {
     pub fn post(&self, message: Arc<ServerMessage>) {
+        if message.since() > self.session.minor {
+            return;
+        }
         if let Err(mpsc::error::TrySendError::Full(_)) = self.session.queue.try_send(message) {
             self.session.connection.close(CLOSE_ABUSE.into(), b"client too slow");
         }
@@ -399,6 +405,7 @@ impl State {
         let channels = self.tree(0).into_iter().filter(|id| visible.contains(id));
         let channels = channels.filter_map(|id| Some(self.channels.get(&id)?.info.clone())).collect();
         let member = Member { info, session };
+        member.post(Arc::new(ServerMessage::Protocol { minor: PROTOCOL.minor }));
         member.post(Arc::new(ServerMessage::Welcome { you: id, server: self.info.clone(), channels, clients }));
         self.members.insert(id, member);
         self.changed();

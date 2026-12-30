@@ -32,10 +32,15 @@ pub use tls::{
     client_config, fingerprint, generate_certificate, hex, peer_fingerprint, server_config, session_binding, unhex,
 };
 pub use voice::{RelayedVoice, VoicePacket, Wrapped};
-pub use wire::{WireError, recv, send};
+pub use wire::{WireError, recv, recv_version, send};
 
-/// Bumped on every incompatible change.
-pub const PROTOCOL_VERSION: u16 = 5;
+/// Every app with the same major version works with every server that has it. CONTRIBUTING.md says what may change when.
+///
+/// | Minor | New |
+/// |---|---|
+/// | 0 | Manpack 0.3. Hangs up on messages that it does not know |
+/// | 1 | `ServerMessage::Protocol`. From here on, unknown messages are skipped |
+pub const PROTOCOL: Version = Version { major: 5, minor: 1 };
 pub const DEFAULT_PORT: u16 = 24800;
 
 pub const SAMPLE_RATE: u32 = 48_000;

@@ -40,7 +40,7 @@ pub struct ServerPage {
 const RIGHTS: [(Rights, &str, &str); 11] = [
     (Rights::KICK, "Kick people", ""),
     (Rights::BAN, "Ban people", ""),
-    (Rights::MOVE, "Move people", "Into another channel, also without its password"),
+    (Rights::MOVE, "Move people", "Into another channel. Others also without its password"),
     (Rights::MUTE, "Mute people for everyone", ""),
     (Rights::CHANNELS, "Manage channels", "Make, change and remove them"),
     (Rights::ENTER, "Join every channel", "Also full ones and those with a password"),
