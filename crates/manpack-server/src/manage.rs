@@ -195,7 +195,7 @@ impl State {
             return Err("Newcomers need a channel that everybody can see.");
         }
         let mut old_password = Password::default();
-        self.reshape(|state| {
+        self.reshape_channel(channel, |state| {
             if let Some(c) = state.channels.get_mut(&channel) {
                 old_password = c.password.clone();
                 c.password.change(password);
@@ -204,20 +204,18 @@ impl State {
             }
         });
         if self.first_channel().is_none() {
-            self.reshape(|state| {
+            self.reshape_channel(channel, |state| {
                 if let Some(c) = state.channels.get_mut(&channel) {
                     (c.info, c.password) = (old, old_password);
                 }
             });
-            self.announce(channel);
             return Err("Newcomers need a channel that everybody can see.");
         }
-        self.announce(channel);
         log(format!("{} changed the channel {channel}", by.name));
         self.save()
     }
 
-    fn announce(&self, channel: ChannelId) {
+    pub fn announce(&self, channel: ChannelId) {
         if let Some(c) = self.channels.get(&channel) {
             self.tell_about(channel, ServerMessage::ChannelAdded(c.info.clone()));
         }

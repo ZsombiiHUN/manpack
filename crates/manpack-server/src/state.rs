@@ -330,12 +330,30 @@ impl State {
 
     /// For changes after which people may see other channels than before.
     pub fn reshape(&mut self, change: impl FnOnce(&mut Self)) {
+        self.reshape_with(None, change);
+    }
+
+    /// The same, when it is this channel that changes.
+    pub fn reshape_channel(&mut self, channel: ChannelId, change: impl FnOnce(&mut Self)) {
+        self.reshape_with(Some(channel), change);
+    }
+
+    fn reshape_with(&mut self, channel: Option<ChannelId>, change: impl FnOnce(&mut Self)) {
         let was_secret = self.secret;
         let views: Vec<_> = self.members.values().map(|m| (m.info.id, self.view(&m.info))).collect();
         change(self);
         self.look_for_secrets();
         if was_secret || self.secret {
-            views.iter().for_each(|(id, before)| self.show_changes(*id, before, None));
+            for (id, before) in &views {
+                let Some(member) = self.members.get(id) else { continue };
+                // After the channel it is in now has appeared, and before the one it was in vanishes
+                let known = channel.filter(|c| before.contains(c) && self.sees(&member.info, *c));
+                let changed = known.and_then(|c| self.channels.get(&c));
+                let changed = changed.map(|c| Arc::new(ServerMessage::ChannelAdded(c.info.clone())));
+                self.show_changes(*id, before, changed);
+            }
+        } else if let Some(channel) = channel {
+            self.announce(channel);
         }
         self.changed();
     }

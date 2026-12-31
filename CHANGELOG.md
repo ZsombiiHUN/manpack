@@ -22,6 +22,7 @@ Fixes for the server:
 - When a change to a channel is refused, its password stays as it was, too.
 - `max_clients = 0`, passwords that the app cannot enter, and a damaged `password_key` are reported when the server starts.
 - With 5000 people in the list, those who are in it can still get another role, and an admin key is not used up in vain.
+- A channel that is moved out of a hidden one no longer loses its place in the app of those inside for a moment.
 - An invite link that the server shows after its internet address changed no longer holds an old password.
 - The server goes on when whatever reads its output has gone.
 - A few more invisible characters are not allowed in names.

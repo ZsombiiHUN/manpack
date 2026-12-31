@@ -386,6 +386,28 @@ mod tests {
         assert_eq!(state.edit_roles(id, roles), Err("There were too many roles."));
     }
 
+    /// Whoever is in it sees the hidden channel around it only for as long as it is there.
+    #[test]
+    fn a_channel_leaves_a_hidden_one_before_that_vanishes() {
+        const HIDDEN: ChannelId = 2;
+        const INNER: ChannelId = 3;
+        let state = State::new(&config(), &Passwords::new()).unwrap();
+        let hub = Hub { state: Mutex::new(state), visitors: Visitors::new(false) };
+        let mut table = Table { hub, seats: (0..SEATS).map(|_| Seat::default()).collect() };
+        table.join(0);
+        table.join(3);
+        let member = table.id(3).unwrap();
+        table.say(0, ClientMessage::Move { clients: vec![member], channel: INNER });
+        for parent in [0, HIDDEN, 0] {
+            table.check();
+            let info = ChannelInfo { parent, ..table.hub.state().channels[&INNER].info.clone() };
+            table.say(0, ClientMessage::EditChannel { info, password: NewPassword::Keep });
+            table.check();
+            let knows = table.seats[3].window.channels.contains_key(&HIDDEN);
+            assert_eq!((knows, table.seats[3].window.channels[&INNER].parent), (parent == HIDDEN, parent));
+        }
+    }
+
     /// A short version of what `fuzz/` does for hours
     #[test]
     fn nobody_can_confuse_the_server() {
