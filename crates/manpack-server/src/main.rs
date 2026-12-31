@@ -192,7 +192,7 @@ mod common;
 mod tests {
     use super::*;
     use common::{HONEST, login_as, start};
-    use manpack_proto::{ClientMessage, Identity, NewPassword, PasswordKey};
+    use manpack_proto::{ClientMessage, Identity, NewPassword, PasswordKey, random_key};
 
     /// The server shows the link again when its internet address changes, and somebody may have changed the password
     /// in the app since.
@@ -207,7 +207,7 @@ mod tests {
 
         let password = server.password()().0;
         let mut admin = login_as(&identity, &server, HONEST, "Admin", &password).await.unwrap().unwrap();
-        let key = PasswordKey::new("new", server.fingerprint()).unwrap().unwrap();
+        let key = PasswordKey::new(&random_key(), server.fingerprint()).unwrap().unwrap();
         for (password, tells) in [(NewPassword::Set(key), true), (NewPassword::Remove, false)] {
             admin.send(ClientMessage::EditServer { info: admin.server.clone(), password }).await;
             admin.all().await;
