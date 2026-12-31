@@ -194,29 +194,28 @@ impl State {
         if first && (info.visible_to != 0 || info.parent != 0) {
             return Err("Newcomers need a channel that everybody can see.");
         }
-        self.reshape(|state| {
+        let mut old_password = Password::default();
+        self.reshape_channel(channel, |state| {
             if let Some(c) = state.channels.get_mut(&channel) {
+                old_password = c.password.clone();
                 c.password.change(password);
                 info.has_password = c.password.key.is_some();
                 c.info = info;
             }
         });
         if self.first_channel().is_none() {
-            self.reshape(|state| {
+            self.reshape_channel(channel, |state| {
                 if let Some(c) = state.channels.get_mut(&channel) {
-                    c.info = old;
-                    c.info.has_password = c.password.key.is_some();
+                    (c.info, c.password) = (old, old_password);
                 }
             });
-            self.announce(channel);
             return Err("Newcomers need a channel that everybody can see.");
         }
-        self.announce(channel);
         log(format!("{} changed the channel {channel}", by.name));
         self.save()
     }
 
-    fn announce(&self, channel: ChannelId) {
+    pub fn announce(&self, channel: ChannelId) {
         if let Some(c) = self.channels.get(&channel) {
             self.tell_about(channel, ServerMessage::ChannelAdded(c.info.clone()));
         }
@@ -327,7 +326,7 @@ impl State {
         if !(2..=MAX_ROLES).contains(&roles.len()) {
             return Err("There can be 2 to 32 roles.");
         }
-        let mut next = old.iter().map(|r| r.id).max().unwrap_or(0) + 1;
+        let mut next = old.iter().map(|r| r.id).max().unwrap_or(0).checked_add(1);
         let mut ids = HashSet::new();
         for role in &mut roles {
             role.name = nickname(&role.name).ok_or("That role name is not allowed.")?;
@@ -335,8 +334,8 @@ impl State {
                 role.icon = 0;
             }
             if role.id == 0 {
-                role.id = next;
-                next = next.checked_add(1).ok_or("There were too many roles.")?;
+                role.id = next.ok_or("There were too many roles.")?;
+                next = role.id.checked_add(1);
             } else if !old.iter().any(|r| r.id == role.id) {
                 return Err("Somebody else has changed the roles. Try again.");
             }
@@ -448,7 +447,7 @@ impl State {
         if role == self.lowest_role() {
             self.people.remove(uid);
         } else {
-            if self.people.len() >= MAX_PEOPLE {
+            if self.people.len() >= MAX_PEOPLE && !self.people.contains_key(uid) {
                 return Err("Too many people have a role.");
             }
             let before = self.people.get(uid).map(|p| p.name.clone());
@@ -469,8 +468,8 @@ impl State {
             return Err("That is not this server's admin key. It is valid only until somebody is an admin.");
         }
         let Some(member) = self.members.get(&id).map(|m| m.info.clone()) else { return Ok(()) };
-        self.admin_key = None;
         self.give_role(&member.uid, self.highest_role())?;
+        self.admin_key = None;
         log(format!("{} ({}) used the admin key", member.name, member.uid));
         self.save()
     }

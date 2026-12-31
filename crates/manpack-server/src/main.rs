@@ -2,6 +2,7 @@
 use manpack_proto::{Invite, spaced};
 use manpack_server::port::{Reach, keep_open};
 use manpack_server::{Config, Error, Server, load_certificate, log};
+use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use tokio::sync::oneshot;
@@ -68,8 +69,11 @@ fn said(result: Result<(), Error>) {
 
 fn in_window(folder: &str) -> Result<(), Error> {
     let folder = PathBuf::from(folder);
+    // Unlike println!, this goes on when whatever reads the output has gone
+    let print = |line: &str| drop(writeln!(std::io::stdout(), "{line}"));
+    manpack_server::log_to(print);
     tokio::runtime::Runtime::new()?.block_on(serve(&folder, async {
-        println!("Press Ctrl+C to stop.");
+        print("Press Ctrl+C to stop.");
         until_stopped().await
     }))
 }
@@ -93,14 +97,8 @@ async fn serve(folder: &Path, end: impl Future<Output = std::io::Result<()>>) ->
     }
     let (stop, stopped) = oneshot::channel();
     let keeper = config.open_port.then(|| {
-        let address = server.address();
-        let invite = Invite {
-            address: String::new(),
-            password: config.password.clone(),
-            fingerprint: server.fingerprint().to_owned(),
-        };
-        let hidden = config.password.is_empty() && !config.password_key.is_empty();
-        tokio::spawn(keep_open(address, stopped, move |reach| log(explain(reach, address, &invite, hidden))))
+        let report = reporter(&server);
+        tokio::spawn(keep_open(server.address(), stopped, move |reach| log(report(reach))))
     });
     end.await?;
     log("Stopping");
@@ -112,6 +110,16 @@ async fn serve(folder: &Path, end: impl Future<Output = std::io::Result<()>>) ->
     };
     tokio::join!(server.stop(), close_port);
     Ok(())
+}
+
+/// Makes what to say about the way in, each time with the password as it is then.
+fn reporter(server: &Server) -> impl Fn(&Reach) -> String + Send + 'static {
+    let (address, password, fingerprint) = (server.address(), server.password(), server.fingerprint().to_owned());
+    move |reach| {
+        let (password, hidden) = password();
+        let invite = Invite { address: String::new(), password, fingerprint: fingerprint.clone() };
+        explain(reach, address, &invite, hidden)
+    }
 }
 
 /// `hidden`: there is a password, but it was set in the app, which tells the server only what is derived from it.
@@ -173,4 +181,37 @@ async fn until_stopped() -> std::io::Result<()> {
         _ = hang_up.recv() => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test may fail loudly")]
+mod tests {
+    use super::*;
+    use common::{HONEST, login_as, start};
+    use manpack_proto::{ClientMessage, Identity, NewPassword, PasswordKey, random_key};
+
+    /// The server shows the link again when its internet address changes, and somebody may have changed the password
+    /// in the app since.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_invite_link_never_holds_an_old_password() {
+        let identity = Identity::generate();
+        let server = start(|c| (c.password, c.admins) = ("old".into(), vec![identity.uid()]));
+        let report = reporter(&server);
+        let said = || report(&Reach::Opened([203, 0, 113, 5].into()));
+        let without = "The password is not in it";
+        assert!(said().contains("password=old") && !said().contains(without), "{}", said());
+
+        let password = server.password()().0;
+        let mut admin = login_as(&identity, &server, HONEST, "Admin", &password).await.unwrap().unwrap();
+        let key = PasswordKey::new(&random_key(), server.fingerprint()).unwrap().unwrap();
+        for (password, tells) in [(NewPassword::Set(key), true), (NewPassword::Remove, false)] {
+            admin.send(ClientMessage::EditServer { info: admin.server.clone(), password }).await;
+            admin.all().await;
+            assert!(!said().contains("password=") && said().contains(without) == tells, "{}", said());
+        }
+    }
 }

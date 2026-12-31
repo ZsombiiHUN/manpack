@@ -364,6 +364,7 @@ pub async fn apply(shared: &Shared, crypto: &VoiceCrypto, message: ServerMessage
                     m.channels.push(info);
                 }
             });
+            shared.refresh_home();
             None
         }
         ServerMessage::ChannelRemoved { channel } => {

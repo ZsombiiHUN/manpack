@@ -88,12 +88,12 @@ unsafe fn take_ids(ids: *const u32, count: usize) -> Vec<ClientId> {
 
 unsafe extern "C" fn log(host: H, level: i32, text: *const c_char) {
     let (shared, id) = unsafe { context(host) };
-    let level = match level {
-        api::LOG_WARNING => "warning: ",
-        api::LOG_ERROR => "error: ",
-        _ => "",
-    };
-    shared.log(format!("[{id}] {level}{}", unsafe { string(text) }));
+    let text = unsafe { string(text) };
+    match level {
+        api::LOG_WARNING => shared.notify(format!("[{id}] warning: {text}")),
+        api::LOG_ERROR => shared.notify(format!("[{id}] error: {text}")),
+        _ => shared.log(format!("[{id}] {text}")),
+    }
 }
 
 unsafe extern "C" fn get_data_folder(host: H, buffer: *mut c_char, capacity: usize) -> usize {
@@ -210,14 +210,7 @@ unsafe extern "C" fn get_client_data(host: H, client: u32, buffer: *mut c_char, 
 unsafe extern "C" fn set_own_data(host: H, text: *const c_char) -> i32 {
     let (shared, plugin) = unsafe { context(host) };
     let value = unsafe { string(text) };
-    if value.len() > MAX_CLIENT_DATA {
-        return 0;
-    }
-    let changed = shared.with_wishes(&plugin, |w| std::mem::replace(&mut w.data, value.clone()) != value);
-    if changed {
-        shared.send(ClientMessage::SetData { plugin, value });
-    }
-    1
+    i32::from(shared.publish(&plugin, value))
 }
 
 unsafe extern "C" fn send_message(host: H, ids: *const u32, count: usize, data: *const c_void, length: usize) -> i32 {
@@ -230,8 +223,8 @@ unsafe extern "C" fn send_message(host: H, ids: *const u32, count: usize, data: 
     } else {
         unsafe { std::slice::from_raw_parts(data.cast::<u8>(), length) }.to_vec()
     };
-    let target = if ids.is_null() { Target::Channel } else { Target::Clients(unsafe { take_ids(ids, count) }) };
-    i32::from(shared.send(ClientMessage::PluginMessage { plugin, target, data }))
+    let clients = (!ids.is_null()).then(|| unsafe { take_ids(ids, count) });
+    i32::from(shared.send_plugin_message(plugin, clients, data))
 }
 
 unsafe extern "C" fn set_clients_muted(host: H, ids: *const u32, count: usize, muted: i32) {
@@ -283,13 +276,44 @@ unsafe extern "C" fn play_sound(
         return 0;
     }
     let samples = unsafe { std::slice::from_raw_parts(samples, frames * channels as usize) };
+    // Far louder than anybody can want, but still a number after everything is added up
+    let louder = |s: &i16| (to_f32(*s) * gain).clamp(-16.0, 16.0);
     let stereo: Vec<f32> = if channels == 1 {
-        samples.iter().flat_map(|s| [to_f32(*s) * gain; 2]).collect()
+        samples.iter().flat_map(|s| [louder(s); 2]).collect()
     } else {
-        samples.iter().map(|s| to_f32(*s) * gain).collect()
+        samples.iter().map(louder).collect()
     };
     match Resampler::convert(sample_rate, SAMPLE_RATE, 2, &stereo) {
         Ok(sound) => i32::from(shared.audio.send(AudioEvent::Sound(sound)).is_ok()),
         Err(_) => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::{Profile, Settings};
+    use std::sync::{Mutex, mpsc};
+
+    #[test]
+    fn warnings_are_shown_and_sounds_stay_numbers() {
+        let folder = std::env::temp_dir().join(format!("manpack-host-{}", std::process::id()));
+        let ((audio, sounds), (tasks, _tasks)) = (mpsc::channel(), mpsc::channel());
+        let shared = Shared::new(Profile::open(&folder).unwrap(), Settings::default(), audio, tasks);
+        let mut context = Context { shared: shared.clone(), id: Mutex::new("probe".into()) };
+        let host = host((&raw mut context).cast());
+        for (level, shown) in [(api::LOG_INFO, false), (api::LOG_WARNING, true), (api::LOG_ERROR, true)] {
+            let text = CString::new(format!("level {level}")).unwrap();
+            unsafe { log(&raw const host, level, text.as_ptr()) };
+            assert!(shared.log_lines().last().unwrap().ends_with(&format!("level {level}")));
+            assert_eq!(shared.notice().is_some_and(|n| n.ends_with(&format!("level {level}"))), shown, "{level}");
+        }
+        let noise: Vec<i16> = (0..960).map(|n| if n / 7 % 2 == 0 { i16::MAX } else { i16::MIN }).collect();
+        for gain in [1.0, f32::MAX, f32::MIN] {
+            assert_eq!(unsafe { play_sound(&raw const host, noise.as_ptr(), 480, 2, 44_100, gain) }, 1);
+            let Ok(AudioEvent::Sound(sound)) = sounds.recv() else { panic!("no sound") };
+            assert!(sound.iter().all(|s| s.is_finite()) && sound.iter().any(|s| s.abs() > 0.5), "{gain}");
+        }
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

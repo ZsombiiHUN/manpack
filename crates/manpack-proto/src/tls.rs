@@ -26,8 +26,12 @@ pub fn hex(bytes: &[u8]) -> String {
 
 /// None if this is not what [`hex`] makes.
 pub fn unhex(text: &str) -> Option<Vec<u8>> {
-    let pairs = text.as_bytes().chunks(2);
-    pairs.map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()).collect()
+    let (pairs, rest) = text.as_bytes().as_chunks::<2>();
+    // Reading a number would accept a plus sign
+    if !rest.is_empty() || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    pairs.iter().map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()).collect()
 }
 
 pub fn fingerprint(certificate: &[u8]) -> String {

@@ -176,10 +176,9 @@ fn main() {
         move || {
             let mut shown = 0;
             while !quit.load(Relaxed) {
-                // The log keeps 500 lines, far more than a test writes
-                let lines = shared.log_lines();
-                lines.iter().skip(shown).for_each(|line| say(&format!("log {line}")));
-                shown = lines.len();
+                let (lines, logged) = shared.log_after(shown);
+                lines.iter().for_each(|line| say(&format!("log {line}")));
+                shown = logged;
                 std::thread::sleep(Duration::from_millis(10));
             }
         }

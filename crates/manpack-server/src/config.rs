@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use manpack_proto::{
-    MAX_CHANNELS, MAX_DEPTH, MAX_NAME, MAX_ROLES, MAX_TOPIC, MAX_WELCOME, PasswordKey, ROLE_ICONS, Rights,
+    MAX_CHANNELS, MAX_DEPTH, MAX_NAME, MAX_PASSWORD, MAX_ROLES, MAX_TOPIC, MAX_WELCOME, PasswordKey, ROLE_ICONS, Rights,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
@@ -214,6 +214,10 @@ impl Config {
         for person in &self.people {
             self.check_role(&person.role)?;
         }
+        if self.max_clients == 0 {
+            return Err("max_clients must be at least 1, or nobody can join".into());
+        }
+        check_password(&self.password)?;
         check_key(&self.password_key)?;
         self.check_channels(&self.channels, 1)?;
         let count = count_channels(&self.channels);
@@ -247,6 +251,7 @@ impl Config {
             for role in [&channel.visible_to, &channel.speak_from].into_iter().filter(|r| !r.is_empty()) {
                 self.check_role(role).map_err(|e| wrong(e.to_string()))?;
             }
+            check_password(&channel.password).map_err(|e| wrong(e.to_string()))?;
             check_key(&channel.password_key).map_err(|e| wrong(e.to_string()))?;
             self.check_channels(&channel.channels, depth + 1)?;
         }
@@ -369,6 +374,15 @@ fn write_channels(text: &mut String, channels: &[Channel], path: &str) {
     }
 }
 
+/// The app would refuse it, and an invite with it.
+fn check_password(password: &str) -> Result<(), Error> {
+    if password.len() <= MAX_PASSWORD {
+        Ok(())
+    } else {
+        Err(format!("the password is too long, at most {MAX_PASSWORD} bytes").into())
+    }
+}
+
 fn check_key(key: &str) -> Result<(), Error> {
     if key.is_empty() || PasswordKey::from_hex(key).is_some() {
         Ok(())
@@ -442,6 +456,10 @@ mod tests {
             (&format!("admins = ['Ann']\n{channel}"), "not a user ID"),
             (&format!("{channel}speak_from = 'Boss'"), "no role called \"Boss\""),
             (&format!("{channel}password_key = 'x'"), "damaged"),
+            (&format!("password_key = '{}'\n{channel}", "a".repeat(63)), "damaged"),
+            (&format!("max_clients = 0\n{channel}"), "max_clients"),
+            (&format!("password = '{}'\n{channel}", "x".repeat(129)), "too long"),
+            (&format!("{channel}password = '{}'", "x".repeat(129)), "too long"),
             (&format!("[[role]]\nname = 'A'\n{channel}"), "2 to 32 roles"),
             (&format!("[[role]]\nname = 'A'\n[[role]]\nname = 'A'\n{channel}"), "two roles"),
             (&format!("[[role]]\nname = 'A'\n[[role]]\nname = 'B'\nrights = ['fly']\n{channel}"), "\"fly\""),

@@ -295,6 +295,10 @@ impl SettingsPage {
         }
         if let Some(n) = remove {
             s.whispers.remove(n);
+            // The one whose key is being chosen may be gone, or have another number
+            if self.choosing.take().is_some() {
+                manpack.shared.chooser.stop();
+            }
         }
         ui.add_space(8.0);
         if s.whispers.len() < OWN_WHISPERS && ui.button("Add a whisper key").clicked() {

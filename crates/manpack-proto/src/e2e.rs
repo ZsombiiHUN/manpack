@@ -255,7 +255,13 @@ impl Listener {
     fn keep(&mut self, secret: Secret) {
         self.secrets.retain(|s| s.key.id() != secret.key.id());
         self.secrets.push_front(secret);
-        self.secrets.truncate(KEPT);
+        // The talker's next secret arrives before its time, and many steps may come until then
+        let from_oldest = self.secrets.iter().enumerate().rev();
+        if self.secrets.len() > KEPT
+            && let Some((n, _)) = from_oldest.min_by_key(|(_, s)| s.generation())
+        {
+            self.secrets.remove(n);
+        }
     }
 
     /// The frame and its number. None if it was damaged, forged or recorded earlier, or if the secret has not arrived
@@ -408,6 +414,23 @@ mod tests {
         assert!(late.open(false, &future).is_some());
         assert!(newest.open(false, &future).is_some());
         assert!(late.open(false, &present).is_some());
+    }
+
+    /// Each newcomer makes the talker take a step while the secret that shuts out the one who left is on its way.
+    #[test]
+    fn many_newcomers_do_not_push_out_the_next_secret() {
+        let (now, pause) = (Instant::now(), Duration::from_secs(1));
+        let (a, b) = (Person::new(), Person::new());
+        let mut talker = Talker::default();
+        let mut listener = b.hears(&talker, &a);
+        assert!(listener.open(false, &talker.seal(0, false, b"x", now).unwrap()).is_some());
+        assert!(b.accepts(&mut listener, &talker.renew(now, pause), &a));
+        for n in 1..10 {
+            talker.step(now);
+            assert!(listener.open(false, &talker.seal(n, false, b"x", now).unwrap()).is_some());
+        }
+        assert!(listener.open(false, &talker.seal(10, false, b"x", now + pause).unwrap()).is_some());
+        assert!(listener.secrets.len() <= KEPT);
     }
 
     #[test]

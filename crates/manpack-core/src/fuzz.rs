@@ -192,12 +192,23 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    /// Different each time, so that every run tries something new. A failed test shows it; to repeat that one, set
+    /// `MANPACK_SEED` to it.
+    fn seed() -> u64 {
+        let given = std::env::var("MANPACK_SEED").ok().map(|s| s.parse().unwrap());
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap();
+        // Zero would stay zero
+        let seed = given.unwrap_or(now.as_secs() << 30 | u64::from(now.subsec_nanos())) | 1;
+        println!("MANPACK_SEED={seed}");
+        seed
+    }
+
     /// A short version of what `fuzz/` does for hours
     #[test]
     fn no_server_can_confuse_the_app() {
         let samples = samples();
         samples.iter().for_each(|script| run(script));
-        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut seed = seed();
         let mut roll = |below: usize| {
             seed ^= seed << 13;
             seed ^= seed >> 7;

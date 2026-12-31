@@ -106,8 +106,8 @@ fn bots_hear_each_other() {
     let play = format!("play {}", input.display());
     let heard = hears(&mut radio, &play);
     // Nothing but the tone, at the level at which it was played
-    // GitHub's Macs keep time so badly that some of it gets lost, and what fills the gaps may be a little louder
-    let highest = if cfg!(target_os = "macos") { 9900 } else { 9300 };
+    // GitHub's Macs keep time so badly that there are gaps, and what the codec fills them with is up to a quarter louder
+    let highest = if cfg!(target_os = "macos") { 11_500 } else { 9300 };
     assert!((8800..highest).contains(&heard), "{heard}");
     // Without the key, nobody hears it
     assert_eq!(hears(&mut radio, &format!("say {}", input.display())), 0);
@@ -126,6 +126,33 @@ fn bots_hear_each_other() {
     runtime.block_on(server.stop());
     listener.until("offline");
     drop(listener);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The log keeps only so many lines, but a bot runs for a long time.
+#[test]
+fn a_bot_prints_its_whole_log() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let config = Config { listen: "127.0.0.1:0".parse().unwrap(), ..Config::default() };
+    let (cert, key) = manpack_core::proto::generate_certificate().unwrap();
+    let server = runtime.block_on(async { Server::start(&config, cert, key) }).unwrap();
+    let folder = std::env::temp_dir().join(format!("manpack-log-{}", std::process::id()));
+    let mut bot = Bot::new(&server.address().to_string(), &folder);
+    bot.until("online");
+    let printed: Vec<_> = (0..600)
+        .map(|n| {
+            writeln!(bot.commands, "load missing{n}").unwrap();
+            // Whichever comes first, so that a missing line fails this test instead of stopping it
+            std::thread::sleep(std::time::Duration::from_millis(12));
+            writeln!(bot.commands, "state").unwrap();
+            let lines = bot.answers.by_ref().map(Result::unwrap);
+            lines.take_while(|l| l != "done state").filter(|l| l.starts_with("log Could not load")).count()
+        })
+        .collect();
+    // The last ones may still be on their way
+    assert!(printed.iter().sum::<usize>() > 590, "{printed:?}");
+    drop(bot);
+    runtime.block_on(server.stop());
     std::fs::remove_dir_all(&folder).unwrap();
 }
 

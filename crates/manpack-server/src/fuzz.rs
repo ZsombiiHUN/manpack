@@ -369,12 +369,62 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
+    /// Each new role gets a higher number, and they end somewhere.
+    #[test]
+    fn the_last_number_for_a_role_does_no_harm() {
+        let mut state = State::new(&config(), &Passwords::new()).unwrap();
+        state.info.roles[2].id = RoleId::MAX;
+        let hub = Hub { state: Mutex::new(state), visitors: Visitors::new(false) };
+        let mut table = Table { hub, seats: (0..SEATS).map(|_| Seat::default()).collect() };
+        table.join(0);
+        let id = table.id(0).unwrap();
+        let mut state = table.hub.state();
+        let mut roles = state.info.roles.clone();
+        roles[1].name = "Renamed".into();
+        assert_eq!(state.edit_roles(id, roles.clone()), Ok(()));
+        roles.insert(1, RoleInfo { id: 0, name: "New".into(), icon: 0, rights: Rights::NONE });
+        assert_eq!(state.edit_roles(id, roles), Err("There were too many roles."));
+    }
+
+    /// Whoever is in it sees the hidden channel around it only for as long as it is there.
+    #[test]
+    fn a_channel_leaves_a_hidden_one_before_that_vanishes() {
+        const HIDDEN: ChannelId = 2;
+        const INNER: ChannelId = 3;
+        let state = State::new(&config(), &Passwords::new()).unwrap();
+        let hub = Hub { state: Mutex::new(state), visitors: Visitors::new(false) };
+        let mut table = Table { hub, seats: (0..SEATS).map(|_| Seat::default()).collect() };
+        table.join(0);
+        table.join(3);
+        let member = table.id(3).unwrap();
+        table.say(0, ClientMessage::Move { clients: vec![member], channel: INNER });
+        for parent in [0, HIDDEN, 0] {
+            table.check();
+            let info = ChannelInfo { parent, ..table.hub.state().channels[&INNER].info.clone() };
+            table.say(0, ClientMessage::EditChannel { info, password: NewPassword::Keep });
+            table.check();
+            let knows = table.seats[3].window.channels.contains_key(&HIDDEN);
+            assert_eq!((knows, table.seats[3].window.channels[&INNER].parent), (parent == HIDDEN, parent));
+        }
+    }
+
+    /// Different each time, so that every run tries something new. A failed test shows it; to repeat that one, set
+    /// `MANPACK_SEED` to it.
+    fn seed() -> u64 {
+        let given = std::env::var("MANPACK_SEED").ok().map(|s| s.parse().unwrap());
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap();
+        // Zero would stay zero
+        let seed = given.unwrap_or(now.as_secs() << 30 | u64::from(now.subsec_nanos())) | 1;
+        println!("MANPACK_SEED={seed}");
+        seed
+    }
+
     /// A short version of what `fuzz/` does for hours
     #[test]
     fn nobody_can_confuse_the_server() {
         let samples = samples();
         samples.iter().for_each(|script| run(script));
-        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut seed = seed();
         let mut roll = |below: usize| {
             seed ^= seed << 13;
             seed ^= seed >> 7;

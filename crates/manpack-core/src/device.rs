@@ -113,12 +113,19 @@ fn build_output<T: SizedSample + FromSample<f32>>(
     let channels = config.channels as usize;
     let callback = move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
         largest.fetch_max(data.len() / channels, Relaxed);
-        // The ring only ever holds whole frames
-        for s in data {
-            *s = T::from_sample_(ring.pop().unwrap_or(0.0));
-        }
+        take(&mut ring, data, channels);
     };
     device.build_output_stream(config, callback, on_error(broken), None).map_err(|e| e.to_string())
+}
+
+/// Fills what the device asks for from the ring, and the rest with silence. Only whole frames: the other thread may be
+/// in the middle of writing one, and then left and right would change places for good.
+fn take<T: SizedSample + FromSample<f32>>(ring: &mut rtrb::Consumer<f32>, data: &mut [T], channels: usize) {
+    let ready = ring.slots() / channels * channels;
+    for (n, s) in data.iter_mut().enumerate() {
+        let sample = if n < ready { ring.pop().unwrap_or(0.0) } else { 0.0 };
+        *s = T::from_sample_(sample);
+    }
 }
 
 impl Input {
@@ -319,3 +326,23 @@ fn raise_priority() {
 
 #[cfg(not(windows))]
 fn raise_priority() {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The device may ask at any moment, also when the other thread has written only half a frame.
+    #[test]
+    fn left_and_right_never_change_places() {
+        let (mut ours, mut theirs) = rtrb::RingBuffer::new(8);
+        let mut heard = [9.0f32; 4];
+        ours.push(0.5).unwrap();
+        take(&mut theirs, &mut heard, 2);
+        assert_eq!(heard, [0.0; 4]);
+        for s in [-0.5, 0.5, -0.5] {
+            ours.push(s).unwrap();
+        }
+        take(&mut theirs, &mut heard, 2);
+        assert_eq!(heard, [0.5, -0.5, 0.5, -0.5]);
+    }
+}
