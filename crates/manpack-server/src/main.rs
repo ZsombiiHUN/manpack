@@ -205,7 +205,8 @@ mod tests {
         let without = "The password is not in it";
         assert!(said().contains("password=old") && !said().contains(without), "{}", said());
 
-        let mut admin = login_as(&identity, &server, HONEST, "Admin", "old").await.unwrap().unwrap();
+        let password = server.password()().0;
+        let mut admin = login_as(&identity, &server, HONEST, "Admin", &password).await.unwrap().unwrap();
         let key = PasswordKey::new("new", server.fingerprint()).unwrap().unwrap();
         for (password, tells) in [(NewPassword::Set(key), true), (NewPassword::Remove, false)] {
             admin.send(ClientMessage::EditServer { info: admin.server.clone(), password }).await;
