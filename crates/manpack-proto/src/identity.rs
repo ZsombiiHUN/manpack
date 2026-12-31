@@ -169,7 +169,9 @@ mod tests {
         assert_eq!(PasswordKey::from_hex(&ours.to_hex()), Some(ours));
         let hex = "0b".repeat(32);
         assert!(PasswordKey::from_hex(&hex).is_some());
-        for damaged in [&hex[1..], &hex[2..], &hex.replacen("0b", "+b", 1), &hex.replacen("0b", "0x", 1)] {
+        for damaged in
+            [&format!("{hex}0"), &hex[1..], &hex[2..], &hex.replacen("0b", "+b", 1), &hex.replacen("0b", "0x", 1)]
+        {
             assert_eq!(PasswordKey::from_hex(damaged), None, "{damaged}");
         }
         // Written with a separate accent

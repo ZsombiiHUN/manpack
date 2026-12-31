@@ -8,6 +8,17 @@ use std::time::{Duration, Instant};
 
 const TIME: Duration = Duration::from_secs(4);
 
+/// Different each time, so that every run tries something new. A failed test shows it; to repeat that one, set
+/// `MANPACK_SEED` to it.
+fn seed() -> u64 {
+    let given = std::env::var("MANPACK_SEED").ok().map(|s| s.parse().unwrap());
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap();
+    // Zero would stay zero
+    let seed = given.unwrap_or(now.as_secs() << 30 | u64::from(now.subsec_nanos())) | 1;
+    println!("MANPACK_SEED={seed}");
+    seed
+}
+
 /// Small deterministic generator
 struct Dice(u64);
 
@@ -47,7 +58,7 @@ impl Dice {
 
 /// Calls `attack` with damaged samples until the time is over.
 fn storm(samples: &[Vec<u8>], mut attack: impl FnMut(&[u8], bool)) {
-    let (mut dice, start, mut count) = (Dice(0x5EED), Instant::now(), 0u64);
+    let (mut dice, start, mut count) = (Dice(seed()), Instant::now(), 0u64);
     while start.elapsed() < TIME {
         for _ in 0..500 {
             let sample = &samples[dice.roll(samples.len())];

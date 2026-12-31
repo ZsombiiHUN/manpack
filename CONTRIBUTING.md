@@ -28,6 +28,9 @@ alone before you believe them:
 
     cargo test --test end_to_end -- --test-threads 1 loss_and_jitter delay_through channel_rules priority_speaker
 
+Some tests try random messages for four seconds, other ones in each run. When one of them fails, it prints a line like
+`MANPACK_SEED=123`; set that variable to repeat the run. Then add a test for just that case, so that it stays fixed.
+
 For changes to what reads foreign bytes, let the fuzzers run for a while, too. They need Linux and the unstable compiler:
 
     rustup toolchain install nightly && cargo install cargo-fuzz
