@@ -369,6 +369,23 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
+    /// Each new role gets a higher number, and they end somewhere.
+    #[test]
+    fn the_last_number_for_a_role_does_no_harm() {
+        let mut state = State::new(&config(), &Passwords::new()).unwrap();
+        state.info.roles[2].id = RoleId::MAX;
+        let hub = Hub { state: Mutex::new(state), visitors: Visitors::new(false) };
+        let mut table = Table { hub, seats: (0..SEATS).map(|_| Seat::default()).collect() };
+        table.join(0);
+        let id = table.id(0).unwrap();
+        let mut state = table.hub.state();
+        let mut roles = state.info.roles.clone();
+        roles[1].name = "Renamed".into();
+        assert_eq!(state.edit_roles(id, roles.clone()), Ok(()));
+        roles.insert(1, RoleInfo { id: 0, name: "New".into(), icon: 0, rights: Rights::NONE });
+        assert_eq!(state.edit_roles(id, roles), Err("There were too many roles."));
+    }
+
     /// A short version of what `fuzz/` does for hours
     #[test]
     fn nobody_can_confuse_the_server() {

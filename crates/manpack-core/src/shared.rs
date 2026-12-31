@@ -10,7 +10,7 @@ use crate::settings::{MAX_RELEASE_DELAY, MicMode, Profile, Settings};
 use crate::whisper::{OWN_WHISPERS, REPLY, WhisperTarget};
 use manpack_proto::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, mpsc};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
@@ -223,7 +223,10 @@ pub enum AudioEvent {
 /// Where to go back to after a lost connection
 #[derive(Default)]
 struct Home {
-    channel: Option<ChannelInfo>,
+    /// 0 if it is not there any more
+    channel: ChannelId,
+    /// Its name, the name of the one it is in, and so on. A server may number its channels anew when it restarts.
+    path: Vec<String>,
     /// What the passwords became that opened channels in this session
     keys: HashMap<ChannelId, PasswordKey>,
 }
@@ -247,6 +250,8 @@ pub struct Shared {
     /// Somebody may have become a listener of our whispers, or no longer be one
     pub whispers_changed: Notify,
     log: Mutex<VecDeque<String>>,
+    /// Lines ever written to it
+    logged: AtomicUsize,
     notice: Mutex<Option<(Instant, String)>>,
     pub audio: mpsc::Sender<AudioEvent>,
     pub plugin_tasks: mpsc::Sender<Task>,
@@ -305,6 +310,7 @@ impl Shared {
             whispered: Mutex::default(),
             whispers_changed: Notify::new(),
             log: Mutex::default(),
+            logged: AtomicUsize::new(0),
             notice: Mutex::default(),
             audio,
             plugin_tasks,
@@ -325,6 +331,7 @@ impl Shared {
             log.pop_front();
         }
         log.push_back(line.into());
+        self.logged.fetch_add(1, Relaxed);
         drop(log);
         self.repaint();
     }
@@ -339,6 +346,14 @@ impl Shared {
     /// The latest thing the user should see, for a few seconds.
     pub fn notice(&self) -> Option<String> {
         lock(&self.notice).as_ref().filter(|(at, _)| at.elapsed() < NOTICE_TIME).map(|(_, text)| text.clone())
+    }
+
+    /// What was logged after so many lines, as far as it is still there, and how many there were until now.
+    pub fn log_after(&self, lines: usize) -> (Vec<String>, usize) {
+        let log = lock(&self.log);
+        let logged = self.logged.load(Relaxed);
+        let new = logged.saturating_sub(lines).min(log.len());
+        (log.iter().skip(log.len() - new).cloned().collect(), logged)
     }
 
     pub fn log_lines(&self) -> Vec<String> {
@@ -498,21 +513,37 @@ impl Shared {
     /// Notes the channel we are in now. Not the one for people who are away, if that is why we are there: the server
     /// brings us back from it.
     pub fn remember_home(&self) {
-        let channel = self.with_model(|m| m.own_channel().cloned());
-        if let Some(channel) = channel.filter(|c| !(c.away && self.controls.away.load(Relaxed))) {
-            lock(&self.home).channel = Some(channel);
+        let channel = self.with_model(|m| m.own_channel().map(|c| (c.id, c.away)));
+        if let Some((id, away)) = channel
+            && !(away && self.controls.away.load(Relaxed))
+        {
+            lock(&self.home).channel = id;
+            self.refresh_home();
+        }
+    }
+
+    /// Somebody may have renamed or moved the channel, or one it is in.
+    pub fn refresh_home(&self) {
+        let channel = lock(&self.home).channel;
+        let path = self.with_model(|m| path(&m.channels, channel));
+        if !path.is_empty() {
+            lock(&self.home).path = path;
         }
     }
 
     /// Asks for the channel we were in when the connection was lost, if it is still there.
     pub fn go_home(&self, channels: &[ChannelInfo], current: ChannelId) {
         let message = {
-            let home = lock(&self.home);
-            let Some(old) = &home.channel else { return };
-            // A server may number its channels anew when it restarts
-            let same = |c: &&ChannelInfo| (c.parent, &c.name) == (old.parent, &old.name);
-            let Some(channel) = channels.iter().find(same).map(|c| c.id).filter(|id| *id != current) else { return };
-            let key = home.keys.get(&old.id).copied();
+            let mut home = lock(&self.home);
+            let same = |c: &&ChannelInfo| home.path.first() == Some(&c.name) && home.path == path(channels, c.id);
+            let channel = channels.iter().find(same).map_or(0, |c| c.id);
+            let old = std::mem::replace(&mut home.channel, channel);
+            // The others belong to numbers that may mean something else now
+            let key = home.keys.remove(&old);
+            home.keys = key.into_iter().map(|key| (channel, key)).collect();
+            if channel == 0 || channel == current {
+                return;
+            }
             let binding = lock(&self.link).as_ref().map(|l| l.binding);
             let password_proof = key.zip(binding).map(|(key, binding)| key.prove(&binding));
             ClientMessage::JoinChannel { channel, password_proof }
@@ -660,6 +691,34 @@ impl Shared {
         result
     }
 
+    /// Tells everybody something about our client on behalf of a plugin. False if that is too much.
+    pub fn publish(&self, plugin: &str, value: String) -> bool {
+        if value.len() > MAX_CLIENT_DATA {
+            return false;
+        }
+        // The server would end the connection
+        let others = lock(&self.wishes).iter().filter(|(id, w)| *id != plugin && !w.data.is_empty()).count();
+        if !value.is_empty() && others >= MAX_CLIENT_DATA_ENTRIES {
+            return false;
+        }
+        if self.with_wishes(plugin, |w| std::mem::replace(&mut w.data, value.clone()) != value) {
+            self.send(ClientMessage::SetData { plugin: plugin.to_owned(), value });
+        }
+        true
+    }
+
+    /// To these people, or to everybody in the channel.
+    pub fn send_plugin_message(&self, plugin: String, clients: Option<Vec<ClientId>>, data: Vec<u8>) -> bool {
+        let target = clients.map_or(Target::Channel, |mut ids| {
+            // Any longer list could be more than the server reads
+            ids.sort_unstable();
+            ids.dedup();
+            self.with_model(|m| ids.retain(|id| m.clients.contains_key(id)));
+            Target::Clients(ids)
+        });
+        self.send(ClientMessage::PluginMessage { plugin, target, data })
+    }
+
     /// By a plugin, or by the user
     fn all_muted(&self) -> HashSet<ClientId> {
         let model = self.model();
@@ -690,7 +749,10 @@ impl Shared {
         for (clients, muted) in [(&after - &refused, true), (&*refused - &after, false)] {
             if !clients.is_empty() {
                 changed = true;
-                self.send(ClientMessage::MuteClients { clients: clients.into_iter().collect(), muted });
+                // A plugin may name any number of them, but the server reads only so much at once
+                for part in clients.into_iter().collect::<Vec<_>>().chunks(MAX_MOVED) {
+                    self.send(ClientMessage::MuteClients { clients: part.to_vec(), muted });
+                }
             }
         }
         *refused = after;
@@ -734,6 +796,13 @@ impl Shared {
         let wishes = lock(&self.wishes);
         wishes.iter().filter(|(_, w)| !w.data.is_empty()).map(|(id, w)| (id.clone(), w.data.clone())).collect()
     }
+}
+
+/// The names of a channel, of the one it is in, and so on. Empty if there is no such channel.
+fn path(channels: &[ChannelInfo], channel: ChannelId) -> Vec<String> {
+    let find = |id: ChannelId| channels.iter().find(|c| c.id == id);
+    // A hostile server could put channels into each other in a circle
+    std::iter::successors(find(channel), |c| find(c.parent)).take(MAX_DEPTH).map(|c| c.name.clone()).collect()
 }
 
 fn build_view(model: &Model, settings: &Settings, wishes: &BTreeMap<String, PluginWishes>) -> AudioView {

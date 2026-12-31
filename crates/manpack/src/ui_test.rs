@@ -211,6 +211,8 @@ fn from_the_first_start_to_running_a_server() {
     ann.write("Password", "door");
     ann.click("Save");
     ann.until_model("the password", |m| m.server.has_password);
+    // What is saved next must not undo it
+    assert!(ann.shows("Remove the password"), "the page still shows the old settings");
     ann.click("Roles");
     ann.shot("11-roles");
     ann.click("Add a role");
@@ -238,6 +240,12 @@ fn from_the_first_start_to_running_a_server() {
     ann.click("Everybody on the server");
     ann.until("somebody to hear it", |w| w.shared.whisper_reach(1) == 1);
     ann.shot("17-settings-keys");
+    // Choosing a key for something that is then removed ends the choice, or the keys would stay without effect
+    ann.click("Add a whisper key");
+    ann.click("None");
+    assert!(ann.shared.chooser.so_far().is_some());
+    ann.click("Remove this whisper");
+    assert!(ann.shared.chooser.so_far().is_none());
     ann.click("Back");
     ann.shot("18-end");
 

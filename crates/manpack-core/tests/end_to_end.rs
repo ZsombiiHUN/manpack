@@ -456,6 +456,103 @@ fn a_lost_connection_leads_back_to_the_same_channel() {
     assert_eq!(a.channel(), "Lobby");
 }
 
+/// The server gives its channels new numbers when it starts, and one name may be there twice in different places.
+#[test]
+fn the_way_back_is_found_when_the_channels_got_other_numbers() {
+    let certificate = generate_certificate().unwrap();
+    let channel = |name: &str, channels| Channel { name: name.into(), channels, ..Channel::default() };
+    let room = |password: &str| Channel { password: password.into(), ..channel("Room", vec![]) };
+    let (alpha, bravo) = (channel("Alpha", vec![room("")]), channel("Bravo", vec![room("secret")]));
+    let new = channel("New", vec![]);
+    let before = vec![channel("Lobby", vec![]), alpha.clone(), bravo.clone()];
+    // Lobby 1, Alpha 2 with 3, Bravo 4 with 5
+    let mut server = TestServer::start(&Config { channels: before, ..config() }, certificate.clone());
+    let address = server.address;
+    let a = Peer::new("a");
+    a.connect(address);
+    a.manpack.join_channel(5, "secret");
+    let place = || {
+        a.manpack.shared.with_model(|m| {
+            let own = m.own_channel()?;
+            let parent = m.channels.iter().find(|c| c.id == own.parent).map(|c| c.name.clone());
+            Some((parent.unwrap_or_default(), own.name.clone()))
+        })
+    };
+    let bravos = Some(("Bravo".to_owned(), "Room".to_owned()));
+    wait("the move", || place() == bravos);
+    let lobby = channel("Lobby", vec![]);
+    for after in [
+        vec![lobby.clone(), new.clone(), alpha.clone(), bravo.clone()],
+        // The password must be known once more
+        vec![lobby.clone(), bravo.clone(), new.clone(), alpha.clone()],
+    ] {
+        server.stop();
+        wait("noticing it", || a.connection() != Connection::Online);
+        std::thread::sleep(Duration::from_millis(500));
+        server = TestServer::start(&Config { listen: address, channels: after, ..config() }, certificate.clone());
+        a.wait_online();
+        wait(&format!("the old channel, not {:?}", place()), || place() == bravos);
+    }
+}
+
+/// An admin gives the channel another name before the connection is lost.
+#[test]
+fn the_way_back_is_found_under_a_new_name() {
+    let certificate = generate_certificate().unwrap();
+    let server = TestServer::start(&config(), certificate.clone());
+    let key = server.server.as_ref().unwrap().admin_key().unwrap().to_owned();
+    let (address, a) = (server.address, Peer::new("a"));
+    a.connect(address);
+    a.manpack.use_admin_key(&key);
+    wait("the role", || a.manpack.shared.with_model(|m| m.may(Rights::SERVER)));
+    a.manpack.join_channel(2, "");
+    wait("the move", || a.channel() == "Arma");
+    let info = a.manpack.shared.with_model(|m| m.own_channel().unwrap().clone());
+    a.manpack.edit_channel(ChannelInfo { name: "Operation".into(), ..info }, PasswordChange::Keep);
+    wait("the name", || a.channel() == "Operation");
+    server.stop();
+    wait("noticing it", || a.connection() != Connection::Online);
+    std::thread::sleep(Duration::from_millis(500));
+    let mut channels = config().channels;
+    channels[1].name = "Operation".into();
+    let _server = TestServer::start(&Config { listen: address, channels, ..config() }, certificate);
+    a.wait_online();
+    wait("the old channel", || a.channel() == "Operation");
+}
+
+/// A plugin may name people who do not exist, and any number of them.
+#[test]
+fn long_lists_from_plugins_do_not_end_the_connection() {
+    let server = TestServer::new();
+    let (a, b) = (Peer::new("a"), Peer::new("b"));
+    a.connect(server.address);
+    b.connect(server.address);
+    let (id, everybody) = (a.id(), (1..=ClientId::MAX).collect::<Vec<_>>());
+    wait("each other", || a.manpack.shared.with_model(|m| m.clients.len() == 2));
+    a.manpack.shared.set_muted("one", &everybody, true);
+    a.manpack.shared.set_muted("one", &everybody, false);
+    assert!(a.manpack.shared.send_plugin_message("one".into(), Some(everybody), vec![1; 8 * 1024]));
+    assert!(a.manpack.shared.publish("one", "still here".into()));
+    wait("the data", || b.manpack.shared.with_model(|m| m.clients.get(&id).is_some_and(|c| !c.info.data.is_empty())));
+    assert_eq!((a.connection(), a.id()), (Connection::Online, id), "{}", a.log());
+}
+
+/// The server allows eight. One more must not cost the connection.
+#[test]
+fn many_plugins_with_data_do_not_end_the_connection() {
+    let server = TestServer::new();
+    let (a, b) = (Peer::new("a"), Peer::new("b"));
+    let publish = |n: usize| a.manpack.shared.publish(&format!("plugin{n}"), "x".into());
+    let accepted = (0..9).filter(|n| publish(*n)).count();
+    a.connect(server.address);
+    b.connect(server.address);
+    let id = a.id();
+    wait("the data", || b.manpack.shared.with_model(|m| m.clients.get(&id).is_some_and(|c| c.info.data.len() == 8)));
+    assert_eq!((accepted, publish(9), publish(0)), (8, false, true));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!((a.connection(), a.id()), (Connection::Online, id), "{}", a.log());
+}
+
 /// The client forgets a mute when somebody goes out of sight, so the server has to as well.
 #[test]
 fn a_mute_does_not_outlast_a_visit_to_a_hidden_channel() {

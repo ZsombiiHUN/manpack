@@ -12,9 +12,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Release};
 use tokio::sync::mpsc;
 
-/// Different plugins one client may publish data for.
-const MAX_DATA_ENTRIES: usize = 8;
-
 pub struct Session {
     pub connection: quinn::Connection,
     pub queue: mpsc::Sender<Arc<ServerMessage>>,
@@ -676,7 +673,7 @@ impl State {
         if value.is_empty() {
             data.remove(&plugin);
         } else {
-            if !data.contains_key(&plugin) && data.len() >= MAX_DATA_ENTRIES {
+            if !data.contains_key(&plugin) && data.len() >= MAX_CLIENT_DATA_ENTRIES {
                 return false;
             }
             data.insert(plugin.clone(), value.clone());

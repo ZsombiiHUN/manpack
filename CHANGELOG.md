@@ -2,6 +2,30 @@
 
 The text of each version is also the text of its release on GitHub.
 
+## Unreleased
+
+Fixes for the app:
+
+- After somebody left a channel and several others came in, a talker could become silent for a listener until the next change of the voice key.
+- Left and right no longer change places after the sound card had to wait for sound.
+- After a lost connection, the app finds the way back to its channel also when the server numbers its channels anew, when the channel is inside another one, when it has a password, and when it got another name in the meantime.
+- The server's settings show what was saved. Until now the page went back to the old values, and the next "Save" undid the one before.
+- Removing a whisper while choosing its key no longer switches off the talk keys until the settings are closed.
+- The list of recent servers no longer shows the same server twice when its address was typed with other capitals.
+- What a plugin reports as a warning or an error is shown to the user, as the plugin API promises.
+- A ninth plugin that publishes data, or a plugin that names thousands of people at once, no longer ends the connection.
+- A plugin can no longer spoil all sound with an extremely loud one.
+- The headless client prints its whole log, not only the first 500 lines.
+
+Fixes for the server:
+
+- When a change to a channel is refused, its password stays as it was, too.
+- `max_clients = 0`, passwords that the app cannot enter, and a damaged `password_key` are reported when the server starts.
+- With 5000 people in the list, those who are in it can still get another role, and an admin key is not used up in vain.
+- An invite link that the server shows after its internet address changed no longer holds an old password.
+- The server goes on when whatever reads its output has gone.
+- A few more invisible characters are not allowed in names.
+
 ## 0.4.0
 
 From this version on, not everybody has to update at the same time. **Please still update both the app and the server.** The installed app for Windows and the AppImage update themselves.

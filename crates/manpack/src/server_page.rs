@@ -154,6 +154,9 @@ impl ServerPage {
             manpack.edit_server(info.clone(), password);
             (self.draft, self.remove_password) = (None, false);
             self.password.clear();
+        } else if !changed && *before != model.server {
+            // Saved, or changed by somebody else
+            self.draft = None;
         }
         if changed {
             ui.label(dim("Everybody who is here now stays, also with a new password.").small());

@@ -389,6 +389,64 @@ async fn the_admin_key_works_once_and_cannot_be_guessed() {
     assert_eq!(unit(|_| {}).server.admin_key(), None);
 }
 
+/// The only channel that everybody sees cannot be hidden, and then its new password must not stay either.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_change_to_a_channel_changes_nothing() {
+    let unit = unit(|c| c.channels.retain(|c| ["Lobby", "Staff"].contains(&c.name.as_str())));
+    let (mut admin, mut ann) = (unit.admin().await, unit.member("Ann").await);
+    let lobby = admin.channels.iter().find(|c| c.name == "Lobby").unwrap().clone();
+    let key = PasswordKey::new("new", unit.server.fingerprint()).unwrap().unwrap();
+    let info = ChannelInfo { visible_to: OFFICER, ..lobby.clone() };
+    admin.send(ClientMessage::EditChannel { info, password: NewPassword::Set(key) }).await;
+    admin.notice("Newcomers need a channel").await;
+    ann.all().await;
+    let late = unit.member("Late").await;
+    assert_eq!(late.channels, [lobby]);
+}
+
+/// The server shows an invite link again when its internet address changes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_password_goes_into_new_invites() {
+    let unit = unit(|c| c.password = "old".into());
+    let password = unit.server.password();
+    assert_eq!(password(), ("old".to_owned(), false));
+    let mut admin = login_as(&unit.admin, &unit.server, HONEST, "Admin", "old").await.unwrap().unwrap();
+    let key = PasswordKey::new("new", unit.server.fingerprint()).unwrap().unwrap();
+    for (change, hidden) in [(NewPassword::Set(key), true), (NewPassword::Remove, false)] {
+        admin.send(ClientMessage::EditServer { info: admin.server.clone(), password: change }).await;
+        admin.all().await;
+        assert_eq!(password(), (String::new(), hidden));
+    }
+}
+
+/// Somebody who has a role already does not need another place in the list.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_list_of_people_still_lets_roles_change() {
+    let person = |n: u32| Person { uid: format!("{n:064x}"), name: String::new(), role: "Officer".into() };
+    let mut unit = unit(|c| c.people.extend((0..4998).map(person)));
+    let ann = unit.member("Ann").await;
+    let ann_uid = ann.clients.iter().find(|c| c.id == ann.id).unwrap().uid.clone();
+    let mut admin = unit.admin().await;
+    admin.send(ClientMessage::SetRole { uid: ann_uid, role: OFFICER }).await;
+    admin.notice("Too many people").await;
+    admin.send(ClientMessage::SetRole { uid: unit.officer.uid(), role: ADMIN }).await;
+    let people = admin.next("the list", |m| if let ServerMessage::People(p) = m { Some(p) } else { None }).await;
+    assert!(people.iter().any(|p| p.uid == unit.officer.uid() && p.role == ADMIN));
+    drop(admin);
+
+    // Whoever uses the admin key in vain can still use it later
+    unit = self::unit(|c| {
+        c.admins.clear();
+        c.people.extend((0..4999).map(person));
+    });
+    let key = unit.server.admin_key().unwrap().to_owned();
+    let mut ann = unit.member("Ann").await;
+    for _ in 0..2 {
+        ann.send(ClientMessage::UseAdminKey(key.clone())).await;
+        ann.notice("Too many people").await;
+    }
+}
+
 struct TempFile(PathBuf);
 
 impl Drop for TempFile {

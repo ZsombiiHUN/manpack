@@ -167,6 +167,11 @@ mod tests {
         let proof = ours.prove(&[1; 32]);
         assert!(ours.accepts(&proof, &[1; 32]) && !ours.accepts(&proof, &[2; 32]));
         assert_eq!(PasswordKey::from_hex(&ours.to_hex()), Some(ours));
+        let hex = "0b".repeat(32);
+        assert!(PasswordKey::from_hex(&hex).is_some());
+        for damaged in [&hex[1..], &hex[2..], &hex.replacen("0b", "+b", 1), &hex.replacen("0b", "0x", 1)] {
+            assert_eq!(PasswordKey::from_hex(damaged), None, "{damaged}");
+        }
         // Written with a separate accent
         assert_eq!(key("pa\u{308}ssword", "s"), ours);
         for other in [key("Pässword", "s"), key("pässword", "t"), key("\u{200b}", "s")] {

@@ -241,7 +241,8 @@ impl Settings {
     /// Puts the server we just joined at the top of the list.
     pub fn remember_server(&mut self, name: &str) {
         let server = self.last_server.clone();
-        self.recent_servers.retain(|r| r.server.address != server.address);
+        let known = crate::net::known_as(&server.address);
+        self.recent_servers.retain(|r| crate::net::known_as(&r.server.address) != known);
         self.recent_servers.insert(0, RecentServer { name: name.to_owned(), server });
         self.recent_servers.truncate(MAX_RECENT);
     }
@@ -391,6 +392,10 @@ mod tests {
         for foreign in ["protected:00ff", "protected:x", "protected:é", "protected:"] {
             assert_eq!(password(&format!("password = '{foreign}'")), "", "{foreign}");
         }
+        // However somebody types it, it is one server
+        s.last_server = Bookmark { address: " HOST9:24800 ".into(), password: String::new() };
+        s.remember_server("Unit 9");
+        assert_eq!(s.recent_servers.iter().filter(|r| r.name == "Unit 9").count(), 1);
         // Settings written before the list existed
         assert_eq!(toml::from_str::<Settings>("name = 'Old'").unwrap().recent_servers, Vec::new());
     }

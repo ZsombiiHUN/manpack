@@ -2,6 +2,7 @@
 use manpack_proto::{Invite, spaced};
 use manpack_server::port::{Reach, keep_open};
 use manpack_server::{Config, Error, Server, load_certificate, log};
+use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use tokio::sync::oneshot;
@@ -68,8 +69,11 @@ fn said(result: Result<(), Error>) {
 
 fn in_window(folder: &str) -> Result<(), Error> {
     let folder = PathBuf::from(folder);
+    // Unlike println!, this goes on when whatever reads the output has gone
+    let print = |line: &str| drop(writeln!(std::io::stdout(), "{line}"));
+    manpack_server::log_to(print);
     tokio::runtime::Runtime::new()?.block_on(serve(&folder, async {
-        println!("Press Ctrl+C to stop.");
+        print("Press Ctrl+C to stop.");
         until_stopped().await
     }))
 }
@@ -94,13 +98,12 @@ async fn serve(folder: &Path, end: impl Future<Output = std::io::Result<()>>) ->
     let (stop, stopped) = oneshot::channel();
     let keeper = config.open_port.then(|| {
         let address = server.address();
-        let invite = Invite {
-            address: String::new(),
-            password: config.password.clone(),
-            fingerprint: server.fingerprint().to_owned(),
-        };
-        let hidden = config.password.is_empty() && !config.password_key.is_empty();
-        tokio::spawn(keep_open(address, stopped, move |reach| log(explain(reach, address, &invite, hidden))))
+        let (password, fingerprint) = (server.password(), server.fingerprint().to_owned());
+        tokio::spawn(keep_open(address, stopped, move |reach| {
+            let (password, hidden) = password();
+            let invite = Invite { address: String::new(), password, fingerprint: fingerprint.clone() };
+            log(explain(reach, address, &invite, hidden));
+        }))
     });
     end.await?;
     log("Stopping");

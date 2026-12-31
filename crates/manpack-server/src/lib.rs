@@ -45,6 +45,7 @@ pub struct Server {
     address: SocketAddr,
     fingerprint: String,
     admin_key: Option<String>,
+    hub: Arc<Hub>,
 }
 
 /// Loads the server's certificate from the folder, creating it on first start.
@@ -114,7 +115,7 @@ impl Server {
         let state = State::new(config, &passwords)?;
         let admin_key = state.admin_key.clone();
         let hub = Arc::new(Hub { state: Mutex::new(state), visitors: Visitors::new(config.max_per_address > 0) });
-        let accepting = endpoint.clone();
+        let (accepting, own) = (endpoint.clone(), hub.clone());
         tokio::spawn(async move {
             let logins = Arc::new(Semaphore::new(MAX_LOGINS));
             while let Some(incoming) = accepting.accept().await {
@@ -141,7 +142,7 @@ impl Server {
                 });
             }
         });
-        Ok(Self { endpoint, address, fingerprint, admin_key })
+        Ok(Self { endpoint, address, fingerprint, admin_key, hub: own })
     }
 
     pub fn address(&self) -> SocketAddr {
@@ -155,6 +156,17 @@ impl Server {
     /// Whoever enters it in the app becomes an admin. None if there is one already.
     pub fn admin_key(&self) -> Option<&str> {
         self.admin_key.as_deref()
+    }
+
+    /// Tells the password as it is at that moment, empty if there is none, and whether there is one that was set in the
+    /// app, which tells the server only what is derived from it.
+    pub fn password(&self) -> impl Fn() -> (String, bool) + Send + 'static {
+        let hub = self.hub.clone();
+        move || {
+            let password = hub.state().password.clone();
+            let hidden = password.written.is_empty() && password.key.is_some();
+            (password.written, hidden)
+        }
     }
 
     pub async fn stop(self) {

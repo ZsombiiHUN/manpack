@@ -70,6 +70,8 @@ pub const MAX_SHARED_SECRET: usize = 200;
 pub const MAX_PLUGIN_ID: usize = 32;
 /// Largest value a plugin may publish about its client.
 pub const MAX_CLIENT_DATA: usize = 4 * 1024;
+/// Plugins that may publish something about one client
+pub const MAX_CLIENT_DATA_ENTRIES: usize = 8;
 pub const MAX_PLUGIN_MESSAGE: usize = 8 * 1024;
 /// Largest sealed Opus payload in a voice packet. Keeps relayed packets below QUIC's minimum datagram size.
 pub const MAX_VOICE: usize = 1000;
