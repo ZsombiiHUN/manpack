@@ -2739,7 +2739,7 @@ checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 
 [[package]]
 name = "manpack"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "eframe",
  "egui-phosphor",
@@ -2757,7 +2757,7 @@ dependencies = [
 
 [[package]]
 name = "manpack-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "cc",
  "cpal",
@@ -2783,7 +2783,7 @@ dependencies = [
 
 [[package]]
 name = "manpack-headless"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "manpack-core",
  "manpack-server",
@@ -2793,11 +2793,11 @@ dependencies = [
 
 [[package]]
 name = "manpack-plugin-api"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "manpack-proto"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "argon2",
  "aws-lc-rs",
@@ -2820,7 +2820,7 @@ dependencies = [
 
 [[package]]
 name = "manpack-server"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "bytes",
  "igd-next",

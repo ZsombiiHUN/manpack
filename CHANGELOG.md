@@ -2,7 +2,9 @@
 
 The text of each version is also the text of its release on GitHub.
 
-## Unreleased
+## 0.4.1
+
+An update with fixes, found in a review of the whole code. **Please update both the app and the server.** The installed app for Windows and the AppImage update themselves.
 
 Fixes for the app:
 
@@ -26,6 +28,36 @@ Fixes for the server:
 - An invite link that the server shows after its internet address changed no longer holds an old password.
 - The server goes on when whatever reads its output has gone.
 - A few more invisible characters are not allowed in names.
+
+0.4.1 works together with 0.4.0 and 0.3, so not everybody has to update at the same time.
+
+**This is early development.** The protocol and the plugin API may still change, nobody independent has audited the encryption, and no radio mod supports Manpack in a release yet.
+
+### Downloads
+
+| For | File |
+|---|---|
+| Windows 10 and 11, app | `Manpack-win-Setup.exe` |
+| Windows, app without installing | `Manpack-win-Portable.zip` |
+| Windows, server | `manpack-server-0.4.1-windows.zip` |
+| Linux, app, only to talk | the `.AppImage` |
+| Linux, next to Arma 3 in Proton | `manpack-arma` together with `Manpack-win-Setup.exe` |
+| Debian and Ubuntu, server | the `.deb`, `amd64` or `arm64` |
+
+The `.nupkg`, `.json` and `.sig` files are for the automatic updates. You do not need them.
+
+Windows warns about the installer, because it has no code signature yet: choose "More info", then "Run anyway".
+
+Every file was built by GitHub from the public source. With the [GitHub CLI](https://cli.github.com) you can check that:
+
+    gh attestation verify <file> --repo ZsombiiHUN/manpack
+
+### Known limits
+
+- Not yet tried with the real Arma 3 on a real Linux PC or Steam Deck.
+- There is no package for macOS; it has only been tried in automatic tests.
+
+Found a problem? [Open an issue](https://github.com/ZsombiiHUN/manpack/issues/new/choose). Report security holes [privately](https://github.com/ZsombiiHUN/manpack/security/advisories/new).
 
 ## 0.4.0
 
